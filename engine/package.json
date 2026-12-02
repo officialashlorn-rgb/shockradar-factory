@@ -1,6 +1,6 @@
 {
-  "name": "shockradar-ig-remotion-engine",
-  "version": "16.0.0",
+  "name": "beyondknown-yt-studio-engine",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "dependencies": {
