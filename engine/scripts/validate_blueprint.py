@@ -154,8 +154,10 @@ def validate_blueprint(bp, fmt='short'):
     else:
         if n_scenes < 4 or n_scenes > 12:
             errors.append(f'Short blueprint scene count {n_scenes} out of valid range (4..12)')
-        if total_words < 35:
-            errors.append(f'Short blueprint word count {total_words} is critically low (<35 words)')
+        if total_words < 12:
+            errors.append(f'Short blueprint word count {total_words} is critically low (<12 words)')
+        elif total_words < 50:
+            fixable.append(f'Short blueprint word count {total_words} is too short (need 55..100 words)')
 
     all_issues = errors + fixable
     est_sec = round((total_words / 2.45) + sum(min(0.55, max(0.0, float(s.get('pause_after_ms') or 220) / 1000.0)) for s in scenes if isinstance(s, dict)), 1)
@@ -363,6 +365,44 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
                 repairs.append(f'AI-repaired shot count (+{len(extras)} shots -> {len(scenes)} total)')
         except Exception as e:
             repairs.append(f'AI shot-count repair skipped: {e}')
+
+    # Optional AI single-shot repair if a Short blueprint came back too brief (<50 words)
+    if not is_long and len(scenes) >= 4 and ai_json_url and cb_token and job_id:
+        cur_wc = sum(len(str(s.get('narration', '')).split()) for s in scenes if isinstance(s, dict))
+        if 12 <= cur_wc < 50:
+            try:
+                exp_schema = {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'narrations': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
+                    },
+                    'required': ['narrations'],
+                }
+                orig_lines = [f"{i+1}. {str(s.get('narration', '')).strip()}" for i, s in enumerate(scenes)]
+                r = requests.post(
+                    ai_json_url,
+                    headers={'x-cb-token': cb_token},
+                    json={
+                        'job_id': job_id,
+                        'system': 'You are a YouTube Shorts documentary writer. Expand each brief line into a punchy 12-16 word spoken narration sentence while keeping the exact same topic, accuracy, and loop ending.',
+                        'prompt': f"TITLE: {bp.get('title', '')}\nExpand these {len(scenes)} lines (currently only {cur_wc} words total) into {len(scenes)} vivid narration sentences totaling 75-92 words:\n" + "\n".join(orig_lines),
+                        'schema': exp_schema,
+                        'temperature': 0.55,
+                        'max_tokens': 1600,
+                    },
+                    timeout=50,
+                )
+                if r.ok and r.json().get('ok'):
+                    new_nars = (r.json().get('data') or {}).get('narrations') or []
+                    if len(new_nars) >= len(scenes):
+                        for i_n, sc_n in enumerate(scenes):
+                            txt_n = str(new_nars[i_n] or '').strip()
+                            if len(txt_n.split()) >= 6:
+                                sc_n['narration'] = txt_n
+                        new_wc = sum(len(str(s.get('narration', '')).split()) for s in scenes)
+                        repairs.append(f'AI-expanded thin Short narration ({cur_wc} -> {new_wc} words)')
+            except Exception as e:
+                repairs.append(f'AI Short expansion skipped: {e}')
 
     return bp, repairs
 

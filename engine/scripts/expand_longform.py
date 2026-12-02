@@ -120,7 +120,27 @@ if not is_long:
         f"- tags: 14-18 clean SEO keywords (no # symbols, total under 430 chars). hashtags: 4 tags including #Shorts and #BeyondKnown."
     )
     print('Generating Standalone Short 9:16 Blueprint via /api/ai-json...', flush=True)
-    bp_short = call_ai(sys_short, prompt_short, SHORT_SCHEMA, 0.78, 3600)
+    best_short = None
+    best_wc = -1
+    cur_prompt = prompt_short
+    for s_try in range(3):
+        cand = call_ai(sys_short, cur_prompt, SHORT_SCHEMA, 0.76 if s_try == 0 else 0.55, 3600)
+        sc_list = cand.get('scenes') or []
+        wc_try = sum(len(str(s.get('narration', '')).split()) for s in sc_list)
+        print(f'Short draft try {s_try + 1}: {len(sc_list)} scenes, {wc_try} words', flush=True)
+        if wc_try > best_wc:
+            best_wc = wc_try
+            best_short = cand
+        if len(sc_list) >= 5 and 58 <= wc_try <= 115:
+            break
+        cur_prompt = (
+            prompt_short
+            + f"\n\nCRITICAL FIX REQUIRED: Your previous draft had ONLY {wc_try} spoken words total, which is way too short! "
+            + "Write 6 full scenes where EACH scene's narration is a complete, vivid 12-to-16-word spoken sentence (75 to 92 words TOTAL across all 6 scenes)."
+        )
+        time.sleep(1.5)
+
+    bp_short = best_short or {}
     bp_short['schema_version'] = '2.0'
     bp_short['target_format'] = 'short'
     for i, sc in enumerate(bp_short.get('scenes') or []):

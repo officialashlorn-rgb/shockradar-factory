@@ -10,7 +10,7 @@ is_long = (fmt == 'long')
 W, H = (1920, 1080) if is_long else (1080, 1920)
 ASPECT_STR = '16:9' if is_long else '9:16'
 FPS = 30
-brand_voice = payload.get('voice_name') or 'en-US-AndrewMultilingualNeural'
+brand_voice = payload.get('voice_name') or 'en-US-EmmaMultilingualNeural'
 gen_scene_url = payload.get('gen_scene_url', '')
 qc_scene_url = payload.get('qc_scene_url', '')
 asset_lookup_url = payload.get('asset_lookup_url', '')
@@ -168,7 +168,7 @@ for idx, sc in enumerate(scenes):
     wav_out = f'tts_{idx}.wav'
     w_rel = []
     tts_ok = False
-    for cand in [brand_voice, 'en-US-AndrewMultilingualNeural', 'en-US-AndrewNeural']:
+    for cand in list(dict.fromkeys([brand_voice, 'en-US-EmmaMultilingualNeural', 'en-US-AvaMultilingualNeural', 'en-US-AriaNeural', 'en-US-JennyNeural'])):
         try:
             w_rel = asyncio.run(synth_scene_tts(spoken_nar, raw_mp3, cand, rate_str))
             if os.path.exists(raw_mp3) and os.path.getsize(raw_mp3) > 800:
