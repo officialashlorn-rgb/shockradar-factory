@@ -22,6 +22,26 @@ os.makedirs('assets/sfx', exist_ok=True)
 os.makedirs('engine/public/scenes', exist_ok=True)
 os.makedirs('engine/public/clips', exist_ok=True)
 
+UA = {'User-Agent': 'BeyondKnownStudio/1.2 (https://youtube.com/@beyondknown_fact; contact@beyondknown.media)'}
+
+SPACE_ALLOW_WORDS = {
+    'space', 'planet', 'earth', 'moon', 'sun', 'solar', 'star', 'stars', 'galaxy', 'nebula', 'asteroid',
+    'meteor', 'comet', 'orbit', 'cosmos', 'universe', 'mars', 'jupiter', 'saturn', 'venus', 'mercury',
+    'black hole', 'supernova', 'eclipse', 'atmosphere', 'astronaut', 'rocket', 'satellite', 'telescope',
+    'voyager', 'apollo', 'spacecraft', 'lunar', 'gravity', 'supercontinent', 'impact', 'ice age', 'snowball earth'
+}
+SPACE_BLOCK_WORDS = {
+    'dinosaur', 'dinosaurs', 't-rex', 'tyrannosaurus', 'velociraptor', 'viking', 'vikings', 'roman', 'rome',
+    'assassin', 'assassins', 'alamut', 'persian', 'achaemenid', 'medieval', 'castle', 'knight', 'pharaoh',
+    'pyramid', 'samurai', 'spartan', 'gladiator', 'emperor', 'king', 'queen', 'sword', 'battle', 'soldier'
+}
+
+def is_nasa_domain_safe(narration, query):
+    low = f"{narration} {query}".lower()
+    if any(b in low for b in SPACE_BLOCK_WORDS):
+        return False
+    return any(a in low for a in SPACE_ALLOW_WORDS)
+
 def probe_dur(path, fallback=3.0):
     if not os.path.exists(path) or os.path.getsize(path) < 500:
         return fallback
@@ -59,6 +79,7 @@ async def synth_scene_tts(txt, out_mp3, vname, rate_str):
                     wlist.append((s, s + max(d, 0.08), w))
     return wlist
 
+# 1. Single Consistent Natural Narrator
 rate_str = '+0%' if is_long else '+4%'
 concat_list = []
 all_words = []
@@ -83,7 +104,7 @@ for idx, sc in enumerate(scenes):
                 used_voice = cand
                 break
         except Exception as e:
-            print('TTS retry:', cand, e)
+            print('TTS retry:', cand, e, flush=True)
 
     target_d = 4.0 if is_long else 2.8
     if tts_ok:
@@ -144,6 +165,7 @@ subprocess.run(['ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', 'voice_conca
 total_sec = max(cursor_sec + (0.40 if is_long else 0.12), probe_dur('voice_master.wav', cursor_sec) + (0.30 if is_long else 0.08))
 total_frames = int(math.ceil(total_sec * FPS))
 
+# 2. SFX + Music Bed (Checks music/ AND assets/music/ + Comma-Free Fallback!)
 def valid_audio(path, min_dur=0.12):
     return os.path.exists(path) and os.path.getsize(path) > 2000 and probe_dur(path, 0.0) >= min_dur
 
@@ -181,106 +203,22 @@ if m_files:
     print('Using repository music track:', os.path.basename(music_path), flush=True)
 else:
     try:
-        # Strictly comma-free lavfi expression (unescaped commas break FFmpeg filtergraph!)
         subprocess.run([
             'ffmpeg', '-y', '-f', 'lavfi',
             '-i', 'aevalsrc=0.065*sin(2*PI*55.0*t)*(0.65+0.35*sin(2*PI*0.85*t))+0.036*sin(2*PI*82.4*t)*(0.55+0.45*sin(2*PI*0.28*t))+0.018*sin(2*PI*110.0*t)*(0.5+0.5*sin(2*PI*0.4*t)):s=44100:d=45',
-            '-af', 'lowpass=f=215',
-            '-ar', '44100', '-ac', '2',
+            '-af', 'lowpass=f=215', '-ar', '44100', '-ac', '2',
             'dark_cinema_bed.wav'
         ], check=True)
         music_path = os.path.abspath('dark_cinema_bed.wav')
     except Exception as me:
-        print('Synth music bed fallback skipped:', me, flush=True)
+        print('Synth music bed skipped:', me, flush=True)
 
+# 3. AI-VERIFIED MULTI-SOURCE MEDIA ENGINE (NASA + Wikimedia Commons + Pixabay/Pexels + Flux AI Fallback)
 source_stats = {}
-used_video_ids = set()
+used_media_ids = set()
 gate2_scores = []
 gate2_retries = 0
 remotion_scenes = []
-
-def fetch_stock_video_clip(idx, query, need_dur):
-    orient = 'landscape' if is_long else 'portrait'
-    raw_mp4 = f'raw_clip_{idx}.mp4'
-    out_rel = f'clips/clip_{idx}.mp4'
-    out_abs = os.path.join('engine/public', out_rel)
-    clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:3]) or 'dark night sky'
-
-    dl_url = ''
-    src_tag = ''
-
-    if pexels_key:
-        try:
-            r = requests.get(
-                'https://api.pexels.com/videos/search',
-                params={'query': clean_q, 'orientation': orient, 'per_page': 8, 'size': 'medium'},
-                headers={'Authorization': pexels_key},
-                timeout=15,
-            )
-            if r.ok:
-                for v in (r.json().get('videos') or []):
-                    vid = f'px_{v.get("id")}'
-                    if vid in used_video_ids:
-                        continue
-                    dur_v = float(v.get('duration') or 0)
-                    if dur_v < 3 or dur_v > 45:
-                        continue
-                    files = sorted(
-                        [f for f in (v.get('video_files') or []) if f.get('file_type') == 'video/mp4' and int(f.get('width') or 0) >= (960 if is_long else 540)],
-                        key=lambda x: abs(int(x.get('width') or 0) - (1280 if is_long else 720)),
-                    )
-                    if files:
-                        dl_url = files[0]['link']
-                        used_video_ids.add(vid)
-                        src_tag = 'PEXELS-VID'
-                        break
-        except Exception as e:
-            print(f'Scene {idx} Pexels video warn:', e)
-
-    if not dl_url and pixabay_key:
-        try:
-            r = requests.get(
-                'https://pixabay.com/api/videos/',
-                params={'key': pixabay_key, 'q': clean_q, 'per_page': 6},
-                timeout=15,
-            )
-            if r.ok:
-                for h in (r.json().get('hits') or []):
-                    vid = f'pb_{h.get("id")}'
-                    if vid in used_video_ids:
-                        continue
-                    vids = h.get('videos') or {}
-                    cand = vids.get('medium') or vids.get('large') or vids.get('small') or {}
-                    if cand.get('url'):
-                        dl_url = cand['url']
-                        used_video_ids.add(vid)
-                        src_tag = 'PIXABAY-VID'
-                        break
-        except Exception as e:
-            print(f'Scene {idx} Pixabay video warn:', e)
-
-    if not dl_url:
-        return ''
-
-    try:
-        vr = requests.get(dl_url, timeout=35)
-        if not (vr.ok and len(vr.content) > 60000):
-            return ''
-        open(raw_mp4, 'wb').write(vr.content)
-        clip_dur = max(2.0, min(need_dur + 0.6, 22.0))
-        vf = f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},format=yuv420p'
-        subprocess.run([
-            'ffmpeg', '-y', '-stream_loop', '-1', '-i', raw_mp4,
-            '-t', f'{clip_dur:.2f}', '-an', '-vf', vf,
-            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-            '-movflags', '+faststart', out_abs
-        ], check=True)
-        if os.path.exists(out_abs) and os.path.getsize(out_abs) > 25000:
-            source_stats[src_tag] = source_stats.get(src_tag, 0) + 1
-            return out_rel
-    except Exception as e:
-        print(f'Scene {idx} clip transcode warn:', e)
-    return ''
 
 def image_has_detail(im):
     try:
@@ -288,6 +226,214 @@ def image_has_detail(im):
         return (sum(st.stddev) / 3.0) >= 18.0
     except Exception:
         return True
+
+def verify_external_media_with_ai(pil_img, sc, provider_name, source_title):
+    """Strict AI Vision Relevance Gate: Rejects mismatched footage (e.g. stars for dinosaurs!) immediately."""
+    if not qc_scene_url:
+        return False, 0.0
+    try:
+        time.sleep(1.0)
+        thumb = pil_img.copy()
+        thumb.thumbnail((512, 512))
+        tb = io.BytesIO()
+        thumb.save(tb, 'JPEG', quality=78)
+        r = requests.post(
+            qc_scene_url,
+            headers={'x-cb-token': cb_token},
+            json={
+                'job_id': job_id,
+                'mode': 'external_relevance',
+                'media_provider': provider_name,
+                'source_title': source_title,
+                'image_b64': base64.b64encode(tb.getvalue()).decode(),
+                'mime': 'image/jpeg',
+                'narration': sc.get('narration', ''),
+                'visual_spec': sc.get('visual_spec', ''),
+            },
+            timeout=35,
+        )
+        if r.ok:
+            qc = r.json()
+            sc_val = float(qc.get('score', 5.0))
+            ok = bool(qc.get('pass', False)) and sc_val >= 7.8
+            print(f'  AI Relevance [{provider_name}] "{source_title[:42]}" -> pass={ok} score={sc_val} ({qc.get("flaws", [])[:1]})', flush=True)
+            return ok, sc_val
+    except Exception as e:
+        print(f'  AI Relevance warn [{provider_name}]:', e, flush=True)
+    return False, 0.0
+
+def transcode_and_verify_video(idx, raw_mp4, need_dur, sc, provider_name, source_title):
+    out_rel = f'clips/clip_{idx}.mp4'
+    out_abs = os.path.join('engine/public', out_rel)
+    dur_src = probe_dur(raw_mp4, 6.0)
+    mid_ts = min(max(0.5, dur_src * 0.35), max(0.5, dur_src - 0.5))
+    frame_jpg = f'chk_vid_{idx}.jpg'
+    subprocess.run(['ffmpeg', '-y', '-ss', f'{mid_ts:.2f}', '-i', raw_mp4, '-vframes', '1', '-q:v', '4', frame_jpg], capture_output=True)
+    if not (os.path.exists(frame_jpg) and os.path.getsize(frame_jpg) > 3000):
+        return ''
+    im_chk = Image.open(frame_jpg).convert('RGB')
+    if not image_has_detail(im_chk):
+        return ''
+    ok, sc_val = verify_external_media_with_ai(im_chk, sc, provider_name, source_title)
+    if not ok:
+        return ''
+    clip_dur = max(2.0, min(need_dur + 0.6, 22.0))
+    vf = f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},format=yuv420p'
+    subprocess.run([
+        'ffmpeg', '-y', '-stream_loop', '-1', '-i', raw_mp4,
+        '-t', f'{clip_dur:.2f}', '-an', '-vf', vf,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+        '-movflags', '+faststart', out_abs
+    ], check=True)
+    if os.path.exists(out_abs) and os.path.getsize(out_abs) > 25000:
+        source_stats[provider_name] = source_stats.get(provider_name, 0) + 1
+        gate2_scores.append(sc_val)
+        return out_rel
+    return ''
+
+def fetch_nasa_video(idx, query, need_dur, sc):
+    """100% FREE Keyless NASA Video API — Strictly domain-checked & AI Vision verified!"""
+    if not is_nasa_domain_safe(sc.get('narration', ''), query):
+        print(f'Scene {idx+1}: NASA blocked by domain safety guard (not a space/cosmos scene).', flush=True)
+        return ''
+    clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:4]) or 'earth from space'
+    try:
+        r = requests.get('https://images-api.nasa.gov/search', params={'q': clean_q, 'media_type': 'video', 'page_size': 6}, headers=UA, timeout=15)
+        if not r.ok:
+            return ''
+        items = ((r.json().get('collection') or {}).get('items') or [])[:4]
+        for it in items:
+            d0 = (it.get('data') or [{}])[0]
+            nid = f"nasa_{d0.get('nasa_id', '')}"
+            title = str(d0.get('title') or clean_q)
+            if not nid or nid in used_media_ids:
+                continue
+            href = it.get('href')
+            if not href:
+                continue
+            ar = requests.get(href, headers=UA, timeout=12)
+            if not ar.ok:
+                continue
+            assets = [u for u in ar.json() if isinstance(u, str) and u.lower().endswith('.mp4')]
+            # Prefer ~medium or ~mobile mp4 so download is fast and clean
+            mp4_url = next((u for u in assets if '~medium.mp4' in u), next((u for u in assets if '~small.mp4' in u or '~mobile.mp4' in u), assets[0] if assets else ''))
+            if not mp4_url:
+                continue
+            vr = requests.get(mp4_url, headers=UA, timeout=30)
+            if not (vr.ok and 60000 < len(vr.content) < 35_000_000):
+                continue
+            raw_mp4 = f'nasa_{idx}.mp4'
+            open(raw_mp4, 'wb').write(vr.content)
+            rel = transcode_and_verify_video(idx, raw_mp4, need_dur, sc, 'NASA-VID', title)
+            if rel:
+                used_media_ids.add(nid)
+                return rel
+    except Exception as e:
+        print(f'Scene {idx+1} NASA warn:', e, flush=True)
+    return ''
+
+def fetch_wikimedia_image(idx, query, sc):
+    """100% FREE Keyless Wikimedia Commons Real Historical Photos/Ruins/Fossils — AI Vision verified!"""
+    clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:4])
+    if not clean_q:
+        return ''
+    out_rel = f'scenes/scene_{idx}.jpg'
+    out_abs = os.path.join('engine/public', out_rel)
+    try:
+        r = requests.get(
+            'https://commons.wikimedia.org/w/api.php',
+            params={'action': 'query', 'list': 'search', 'srnamespace': 6, 'srsearch': f'{clean_q} filetype:bitmap', 'srlimit': 6, 'format': 'json'},
+            headers=UA,
+            timeout=12,
+        )
+        if not r.ok:
+            return ''
+        hits = ((r.json().get('query') or {}).get('search') or [])[:4]
+        for h in hits:
+            ftitle = str(h.get('title') or '')
+            if not ftitle or ftitle in used_media_ids or ftitle.lower().endswith(('.svg', '.gif', '.pdf', '.tif')):
+                continue
+            ir = requests.get(
+                'https://commons.wikimedia.org/w/api.php',
+                params={'action': 'query', 'titles': ftitle, 'prop': 'imageinfo', 'iiprop': 'url|size|mime', 'iiurlwidth': 1600, 'format': 'json'},
+                headers=UA,
+                timeout=12,
+            )
+            if not ir.ok:
+                continue
+            for pg in ((ir.json().get('query') or {}).get('pages') or {}).values():
+                ii = (pg.get('imageinfo') or [{}])[0]
+                u = ii.get('thumburl') or ii.get('url') or ''
+                mime = str(ii.get('mime') or '')
+                if not u or not mime.startswith('image/'):
+                    continue
+                img_r = requests.get(u, headers=UA, timeout=20)
+                if not (img_r.ok and len(img_r.content) > 15000):
+                    continue
+                im = Image.open(io.BytesIO(img_r.content)).convert('RGB')
+                if min(im.size) < 420 or not image_has_detail(im):
+                    continue
+                ok, sc_val = verify_external_media_with_ai(im, sc, 'WIKIMEDIA-IMG', ftitle.replace('File:', ''))
+                if ok:
+                    im_fit = ImageOps.fit(im, (W, H), method=Image.Resampling.LANCZOS)
+                    im_fit.save(out_abs, 'JPEG', quality=92)
+                    used_media_ids.add(ftitle)
+                    source_stats['WIKIMEDIA'] = source_stats.get('WIKIMEDIA', 0) + 1
+                    gate2_scores.append(sc_val)
+                    return out_rel
+    except Exception as e:
+        print(f'Scene {idx+1} Wikimedia warn:', e, flush=True)
+    return ''
+
+def fetch_stock_video_clip(idx, query, need_dur, sc):
+    """Optional Pixabay/Pexels Stock Video — AI Vision verified before use!"""
+    orient = 'landscape' if is_long else 'portrait'
+    clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:3]) or 'dark night sky'
+
+    candidates = []
+    if pexels_key:
+        try:
+            r = requests.get('https://api.pexels.com/videos/search', params={'query': clean_q, 'orientation': orient, 'per_page': 6, 'size': 'medium'}, headers={'Authorization': pexels_key}, timeout=15)
+            if r.ok:
+                for v in (r.json().get('videos') or []):
+                    vid = f'px_{v.get("id")}'
+                    if vid in used_media_ids or not (3 <= float(v.get('duration') or 0) <= 45):
+                        continue
+                    files = sorted([f for f in (v.get('video_files') or []) if f.get('file_type') == 'video/mp4' and int(f.get('width') or 0) >= (960 if is_long else 540)], key=lambda x: abs(int(x.get('width') or 0) - (1280 if is_long else 720)))
+                    if files:
+                        candidates.append((vid, files[0]['link'], 'PEXELS-VID', clean_q))
+        except Exception as e:
+            print(f'Scene {idx+1} Pexels warn:', e, flush=True)
+
+    if not candidates and pixabay_key:
+        try:
+            r = requests.get('https://pixabay.com/api/videos/', params={'key': pixabay_key, 'q': clean_q, 'per_page': 6}, timeout=15)
+            if r.ok:
+                for h in (r.json().get('hits') or []):
+                    vid = f'pb_{h.get("id")}'
+                    if vid in used_media_ids:
+                        continue
+                    vids = h.get('videos') or {}
+                    cand = vids.get('medium') or vids.get('large') or vids.get('small') or {}
+                    if cand.get('url'):
+                        candidates.append((vid, cand['url'], 'PIXABAY-VID', str(h.get('tags') or clean_q)))
+        except Exception as e:
+            print(f'Scene {idx+1} Pixabay warn:', e, flush=True)
+
+    for (vid, dl_url, src_tag, title) in candidates[:2]:
+        try:
+            vr = requests.get(dl_url, timeout=30)
+            if not (vr.ok and len(vr.content) > 60000):
+                continue
+            raw_mp4 = f'raw_clip_{idx}.mp4'
+            open(raw_mp4, 'wb').write(vr.content)
+            rel = transcode_and_verify_video(idx, raw_mp4, need_dur, sc, src_tag, title)
+            if rel:
+                used_media_ids.add(vid)
+                return rel
+        except Exception as e:
+            print(f'Scene {idx+1} stock verify warn:', e, flush=True)
+    return ''
 
 def gen_ai_image(idx, sc, run_qc=True):
     global gate2_retries
@@ -324,7 +470,7 @@ def gen_ai_image(idx, sc, run_qc=True):
             fixed = ''
             do_qc_here = run_qc and qc_scene_url and ((not is_long) or idx < 3 or (idx % 2 == 0))
             if do_qc_here:
-                time.sleep(1.2)
+                time.sleep(1.1)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -348,7 +494,7 @@ def gen_ai_image(idx, sc, run_qc=True):
                 prompt = fixed
             gate2_retries += 1
         except Exception as e:
-            print(f'Scene {idx} img warn:', e)
+            print(f'Scene {idx+1} AI img warn:', e, flush=True)
 
     if best_bytes:
         open(out_abs, 'wb').write(best_bytes)
@@ -358,13 +504,22 @@ def gen_ai_image(idx, sc, run_qc=True):
 
 for idx, sc in enumerate(scenes):
     st_f, en_f, _, seg_len = scene_timings[idx]
-    want_stock = (str(sc.get('visual_source') or '').lower() == 'stock_video') or (not is_long and idx == 0)
+    m_prov = str(sc.get('media_provider') or sc.get('visual_source') or 'ai_image').lower().strip()
+    m_query = str(sc.get('media_query') or sc.get('stock_query') or '').strip()
     vid_rel = ''
     img_rel = ''
-    if want_stock and (pexels_key or pixabay_key):
-        vid_rel = fetch_stock_video_clip(idx, sc.get('stock_query') or sc.get('visual_spec'), seg_len)
-    if not vid_rel and gen_scene_url:
-        print(f'Generating scene {idx + 1}/{len(scenes)} visual via Cloudflare Workers AI...', flush=True)
+    print(f'Scene {idx+1}/{len(scenes)} requested provider={m_prov} query="{m_query[:40]}"', flush=True)
+
+    if m_prov == 'nasa_video':
+        vid_rel = fetch_nasa_video(idx, m_query, seg_len, sc)
+    elif m_prov == 'wikimedia_image':
+        img_rel = fetch_wikimedia_image(idx, m_query, sc)
+    elif m_prov == 'stock_video' and (pexels_key or pixabay_key):
+        vid_rel = fetch_stock_video_clip(idx, m_query or sc.get('visual_spec'), seg_len, sc)
+
+    # Automatic exact-match fallback to Cloudflare Flux AI whenever external media was skipped or rejected by Vision AI!
+    if not vid_rel and not img_rel and gen_scene_url:
+        print(f'  -> Generating exact-match Flux AI visual for scene {idx+1}...', flush=True)
         img_rel = gen_ai_image(idx, sc, run_qc=True)
 
     remotion_scenes.append({
@@ -378,6 +533,7 @@ for idx, sc in enumerate(scenes):
 if remotion_scenes:
     remotion_scenes[-1]['endFrame'] = total_frames
 
+# 4. High-CTR Thumbnail Generation
 thumb_path = 'thumbnail.jpg'
 try:
     th_prompt = str(bp.get('thumbnail_prompt') or (scenes[0].get('visual_spec') if scenes else '') or bp.get('title') or 'mysterious dark ancient monolith dramatic golden lighting').strip()
@@ -420,7 +576,7 @@ try:
             draw.text((68, y_pos), line_txt, font=fnt, fill=col)
         th_img.save(thumb_path, 'JPEG', quality=93)
 except Exception as e:
-    print('Thumbnail gen warn:', e)
+    print('Thumbnail gen warn:', e, flush=True)
 
 remotion_words = [{'startFrame': int(round(w['start'] * FPS)), 'endFrame': max(int(round(w['start'] * FPS)) + 3, int(round(w['end'] * FPS))), 'text': w['text'], 'sceneIdx': w.get('sceneIdx', 0)} for w in all_words]
 props = {
@@ -458,4 +614,4 @@ json.dump({
         'opening_hook': bp.get('opening_hook', ''),
     },
 }, open('render_meta.json', 'w', encoding='utf-8'))
-print(f'Assets ready! {W}x{H} {total_sec:.1f}s | {len(remotion_scenes)} scenes | sources={source_stats} | Gate2={avg_g2}')
+print(f'Assets v1.2 ready! {W}x{H} {total_sec:.1f}s | {len(remotion_scenes)} scenes | sources={source_stats} | Gate2={avg_g2}', flush=True)
