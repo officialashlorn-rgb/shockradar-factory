@@ -180,8 +180,16 @@ for idx, sc in enumerate(scenes):
 
     target_d = 4.0 if is_long else 2.8
     if tts_ok:
-        if idx == 0:
-            tr = subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-af', 'silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04', '-ar', '44100', '-ac', '2', wav_out], capture_output=True)
+        is_first = (idx == 0)
+        is_last_short = (not is_long and idx == len(scenes) - 1)
+        if is_first or is_last_short:
+            af_parts = []
+            if is_first:
+                af_parts.append('silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04')
+            if is_last_short:
+                # Trim trailing Edge-TTS dead air on final Short scene so video ends cleanly with zero awkward freeze
+                af_parts.append('areverse,silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.05,areverse')
+            tr = subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-af', ','.join(af_parts), '-ar', '44100', '-ac', '2', wav_out], capture_output=True)
             if tr.returncode != 0 or probe_dur(wav_out, 0.0) < 0.35:
                 subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-ar', '44100', '-ac', '2', wav_out], check=True)
         else:
@@ -234,7 +242,7 @@ with open('voice_concat.txt', 'w') as cf:
     for p in concat_list:
         cf.write(f"file '{os.path.abspath(p)}'\n")
 subprocess.run(['ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', 'voice_concat.txt', '-af', 'highpass=f=75,acompressor=threshold=-18dB:ratio=2.8:attack=5:release=60,loudnorm=I=-14:TP=-1.5:LRA=8', '-ar', '44100', '-ac', '2', 'voice_master.wav'], check=True)
-total_sec = max(cursor_sec + (0.40 if is_long else 0.12), probe_dur('voice_master.wav', cursor_sec) + (0.30 if is_long else 0.08))
+total_sec = max(cursor_sec + (0.40 if is_long else 0.05), probe_dur('voice_master.wav', cursor_sec) + (0.30 if is_long else 0.04))
 total_frames = int(math.ceil(total_sec * FPS))
 print(f'Master audio locked: {total_sec:.1f}s ({total_frames} frames, {len(all_words)} words, {len(scenes)} shots)', flush=True)
 

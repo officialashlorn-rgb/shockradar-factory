@@ -99,25 +99,31 @@ if not is_long:
     }
 
     sys_short = (
-        'You are a master YouTube Shorts viral storyteller for "Beyond Known" (style: Zack D. Films meets dark historical/scientific micro-documentary).\n'
-        'RULES:\n'
+        'You are a master YouTube Shorts viral storyteller for "Beyond Known Fact" (style: sharp, credible, high-retention historical & Earth-science micro-documentary).\n'
+        'STRICT VIRAL STORYTELLING RULES:\n'
         '- 100% STANDALONE (ZERO "Part 1", ZERO "Watch full video", ZERO "Subscribe for part 2").\n'
-        '- EXACTLY 6 tight scenes, 70 to 92 spoken words TOTAL (~30-37 seconds).\n'
-        '- SEAMLESS LOOP ENDING: End Scene 6 on a short incomplete phrase that flows grammatically right back into the first word of Scene 1.\n'
-        '- ZERO AI cliches ("delve into", "tapestry", "in today\'s world"). Punchy human spoken sentences.\n'
+        '- EXACTLY 6 tight scenes, 72 to 94 spoken words TOTAL (~30-37 seconds).\n'
+        '- SCENE 1 = BELIEF-REVERSAL HOOK: Immediately flip what the viewer assumes to be true in the VERY FIRST sentence AND explicitly name the concrete recognizable subject (exact sea, empire, event, or creature) so the viewer instantly knows what this is about!\n'
+        '- COMPLETE SENTENCES PER SCENE: Each scene narration MUST be a complete, grammatically self-contained sentence or full clause. NEVER split one phrase awkwardly across two scenes.\n'
+        '- COMPLETE, SATISFYING SCIENTIFIC PAYOFF ENDING (NO BROKEN CUT-OFF LOOPS!): Scenes 5 and 6 MUST genuinely answer the mystery/hook with the real scientific or historical resolution and end on a punchy, COMPLETE closing sentence ending with a period. STRICTLY FORBIDDEN to end on a dangling cut-off phrase like "because of", "which is why", "and that is how", or any unfinished preposition!\n'
+        '- SCIENTIFIC & VISUAL PRECISION: Never exaggerate debated science as absolute extremes; match visual_spec colors and time-of-day LITERALLY to the narration (e.g. blazing sun = bright daytime sky, NEVER night moon; white salt = bright white crystals, NEVER black rock). In prehistoric or ancient scenes, strictly exclude modern ships, harbors, docks, roads, and buildings.\n'
+        '- ZERO AI cliches ("delve into", "tapestry", "in today\'s world").\n'
         + MEDIA_ROUTING_RULES
     )
     prompt_short = (
         f"SELECTED STANDALONE SHORT IDEA:\n"
         f"Title/Topic: {idea.get('title') or custom_topic}\n"
-        f"Opening Hook: {idea.get('hook') or ''}\n"
+        f"Opening Hook Direction: {idea.get('hook') or ''}\n"
         f"Premise: {idea.get('premise') or custom_topic}\n"
         f"{learning_mem}\n\n"
-        f"WRITE EXACTLY 6 SCENES (11 to 16 spoken words per scene, 70-92 words total):\n"
-        f"- Choose media_provider intelligently per scene ('nasa_video' ONLY if space/planet/asteroid, 'wikimedia_image' ONLY if real landmark/fossil/artifact, 'stock_video' for atmospheric nature B-roll, 'ai_image' for living creatures/dinosaurs/warriors/dramatizations).\n"
-        f"- Use visual_component='cinematic' on most scenes, and at most ONE 'stat_callout' for a shocking real number/date.\n"
-        f"- Leave on_screen_headline empty '' on at least 3 scenes; keep <= 4 crisp words with zero duplicate headlines.\n"
-        f"- tags: 14-18 clean SEO keywords (no # symbols, total under 430 chars). hashtags: 4 tags including #Shorts and #BeyondKnown."
+        f"WRITE EXACTLY 6 SCENES (12 to 16 spoken words per scene, 72-94 words total):\n"
+        f"1. Scene 1 MUST use the belief-reversal hook technique (challenging a common assumption in sentence 1) AND explicitly name the real subject/place/phenomenon.\n"
+        f"2. Scenes 2-4 escalate the real cause and concrete scale with grounded accuracy.\n"
+        f"3. Scenes 5-6 deliver the full answer/payoff and end with a complete, memorable closing sentence (ending cleanly with a period — ZERO dangling fragments like 'because of').\n"
+        f"4. Choose media_provider intelligently per scene ('nasa_video' ONLY if space/planet/asteroid, 'wikimedia_image' ONLY if real landmark/fossil/artifact, 'stock_video' for atmospheric nature B-roll, 'ai_image' for prehistoric/ancient reconstructions with ZERO modern ships/docks/buildings).\n"
+        f"5. Use visual_component='cinematic' on most scenes, and at most ONE 'stat_callout' — keep units 100% consistent (NEVER write '2km' in stat_value and 'Miles' in on_screen_headline!).\n"
+        f"6. Leave on_screen_headline empty '' on at least 3 scenes; keep <= 4 crisp words with zero duplicate headlines.\n"
+        f"7. tags: 14-18 clean SEO keywords (no # symbols, total under 430 chars). hashtags: 4 tags including #Shorts and #BeyondKnownFact."
     )
     print('Generating Standalone Short 9:16 Blueprint via /api/ai-json...', flush=True)
     best_short = None
@@ -131,13 +137,16 @@ if not is_long:
         if wc_try > best_wc:
             best_wc = wc_try
             best_short = cand
-        if len(sc_list) >= 5 and 58 <= wc_try <= 115:
+        last_nar = str((sc_list[-1] if sc_list else {}).get('narration') or '').strip()
+        dangling_end = bool(re.search(r'(?:\b(?:because of|because|which is why|and that is why|and that\'s why|so that|leading to|due to|until|when|where|with|from|into|of|to|for|and|but|or|that)|[,;:\-\u2014])$', last_nar.lower()))
+        if len(sc_list) >= 5 and 58 <= wc_try <= 115 and not dangling_end:
             break
-        cur_prompt = (
-            prompt_short
-            + f"\n\nCRITICAL FIX REQUIRED: Your previous draft had ONLY {wc_try} spoken words total, which is way too short! "
-            + "Write 6 full scenes where EACH scene's narration is a complete, vivid 12-to-16-word spoken sentence (75 to 92 words TOTAL across all 6 scenes)."
-        )
+        fix_reasons = []
+        if wc_try < 58 or wc_try > 115:
+            fix_reasons.append(f"Word count was {wc_try} words (MUST be 72 to 94 words across 6 scenes, 12-16 words per scene).")
+        if dangling_end:
+            fix_reasons.append(f'Scene 6 ended on an unfinished dangling phrase ("{last_nar[-55:]}"). Rewrite Scene 6 as a COMPLETE, satisfying closing sentence ending with a period!')
+        cur_prompt = prompt_short + "\n\nCRITICAL FIX REQUIRED: " + " ".join(fix_reasons)
         time.sleep(1.5)
 
     bp_short = best_short or {}

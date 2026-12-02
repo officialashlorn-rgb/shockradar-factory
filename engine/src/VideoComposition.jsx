@@ -313,7 +313,7 @@ const CinematicScene = ({ scene, durFrames, palette, isLandscape }) => {
                 {yearTag}
               </div>
             )}
-            <div style={{ fontFamily: FONT_SANS, fontSize: 56, fontWeight: 900, color: '#F8FAFC', textShadow: '0 6px 28px rgba(0,0,0,0.94)', lineHeight: 1.14 }}>
+            <div style={{ display: 'inline-block', backgroundColor: 'rgba(7,9,15,0.58)', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 18, padding: '10px 26px', fontFamily: FONT_SANS, fontSize: 54, fontWeight: 900, color: '#F8FAFC', textShadow: '0 4px 20px rgba(0,0,0,0.95)', lineHeight: 1.14 }}>
               {head}
             </div>
           </div>
