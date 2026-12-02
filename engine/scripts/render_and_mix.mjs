@@ -30,6 +30,10 @@ await renderMedia({
   outputLocation: path.join(rootDir, 'raw_remotion.mp4'),
   inputProps: props,
   concurrency: 2,
+  onProgress: ({ progress }) => {
+    const pct = Math.round(progress * 100);
+    if (pct % 20 === 0) console.log(`Remotion render progress: ${pct}%`);
+  },
 });
 
 console.log('Mixing voice + punchy ducked dark music + SFX...');
@@ -45,7 +49,7 @@ if (audioPlan.music_path && fs.existsSync(audioPlan.music_path)) {
   chains.push('[1:a]volume=1.22,apad,asplit=2[v_main][v_sc]');
   const musicVol = audioPlan.is_long ? '0.18' : '0.28';
   const fadeInFilter = audioPlan.is_long ? 'afade=t=in:st=0:d=0.6,' : '';
-  chains.push(`[${inIdx}:a]volume=${musicVol},${fadeInFilter}afade=t=out:st=${fadeOut.toFixed(2)}:d=1.4[m_raw]`);
+  chains.push(`[${inIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=${musicVol},${fadeInFilter}afade=t=out:st=${fadeOut.toFixed(2)}:d=1.4[m_raw]`);
   chains.push('[m_raw][v_sc]sidechaincompress=threshold=0.02:ratio=6:attack=18:release=300:makeup=1[m_duck]');
   mixIns.push('[v_main]', '[m_duck]');
   inIdx++;
@@ -60,7 +64,7 @@ for (let i = 0; i < sfxList.length; i++) {
   if (!ev.path || !fs.existsSync(ev.path)) continue;
   args.push('-i', ev.path);
   const ms = Math.max(0, Number(ev.ms) || 0);
-  chains.push(`[${inIdx}:a]volume=0.28,adelay=${ms}|${ms}[sfx${i}]`);
+  chains.push(`[${inIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.28,adelay=${ms}|${ms}[sfx${i}]`);
   mixIns.push(`[sfx${i}]`);
   inIdx++;
 }
