@@ -1,0 +1,100 @@
+name: Beyond Known YouTube Studio Factory v1
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { required: true, type: string }
+      payload_b64: { required: true, type: string }
+permissions:
+  contents: write
+jobs:
+  build-youtube-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: engine/package.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: beyondknown-yt-v1-${{ runner.os }}
+      - name: Install FFmpeg, Chromium Deps & Remotion
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2
+          sudo apt-get install -y -qq libasound2t64 || sudo apt-get install -y -qq libasound2 || true
+          pip install -q edge-tts pillow requests
+          npm --prefix engine install --no-audit --no-fund
+          npx --prefix engine remotion browser ensure
+      - name: Expand Multi-Act Long-Form Script (if Long-Form)
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          PAYLOAD_B64: ${{ inputs.payload_b64 }}
+        run: python3 engine/scripts/expand_longform.py
+      - name: Prepare Voice, Stock Videos (Pexels/Pixabay), Flux AI Art & Thumbnail
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          PAYLOAD_B64: ${{ inputs.payload_b64 }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python3 engine/scripts/prepare_assets.py
+      - name: Render Remotion Video (16:9 Long or 9:16 Short) & Sidechain Audio Mix
+        run: node engine/scripts/render_and_mix.mjs
+      - name: Run Technical QC
+        run: python3 engine/scripts/tech_qc.py
+      - name: Upload Release Assets & Send Complete Pack to Telegram Worker
+        if: always()
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          PAYLOAD_B64: ${{ inputs.payload_b64 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, json, base64, requests
+          payload = json.loads(base64.b64decode(os.environ['PAYLOAD_B64']).decode('utf-8'))
+          cb_url = payload.get('callback_url', '')
+          cb_token = payload.get('cb_token', '')
+          rmeta = json.load(open('render_meta.json')) if os.path.exists('render_meta.json') else {}
+          qcrep = json.load(open('qc_report.json')) if os.path.exists('qc_report.json') else {}
+          video_url, asset_api_url, thumb_url, err = '', '', '', ''
+
+          if not os.path.exists('output.mp4'):
+              err = 'Render or script expansion failed. Check GitHub Actions log for details.'
+          else:
+              try:
+                  h = {'Authorization': f"Bearer {os.environ['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'}
+                  rel = requests.post(
+                      f"https://api.github.com/repos/{os.environ['GH_REPO']}/releases",
+                      headers=h,
+                      json={'tag_name': os.environ['JOB_ID'], 'name': os.environ['JOB_ID']},
+                  ).json()
+                  base_up = rel['upload_url'].split('{')[0]
+                  with open('output.mp4', 'rb') as f:
+                      a1 = requests.post(base_up + '?name=output.mp4', headers={**h, 'Content-Type': 'video/mp4'}, data=f.read()).json()
+                  video_url = a1.get('browser_download_url', '')
+                  asset_api_url = a1.get('url', '')
+                  if os.path.exists('thumbnail.jpg'):
+                      with open('thumbnail.jpg', 'rb') as tf:
+                          a2 = requests.post(base_up + '?name=thumbnail.jpg', headers={**h, 'Content-Type': 'image/jpeg'}, data=tf.read()).json()
+                      thumb_url = a2.get('browser_download_url', '')
+              except Exception as e:
+                  err = f'Release upload error: {e}'
+
+          cb_body = {
+              'job_id': os.environ['JOB_ID'],
+              'format': payload.get('format', 'short'),
+              'cb_token': cb_token,
+              'status': 'ready' if (video_url and not err) else 'failed',
+              'video_url': video_url,
+              'asset_api_url': asset_api_url,
+              'thumb_url': thumb_url,
+              'render_meta': rmeta,
+              'qc_report': qcrep,
+              'error': err,
+          }
+          requests.post(cb_url, headers={'x-cb-token': cb_token}, json=cb_body, timeout=30)
+          PYEOF
