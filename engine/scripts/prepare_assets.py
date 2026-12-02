@@ -87,8 +87,12 @@ for idx, sc in enumerate(scenes):
 
     target_d = 4.0 if is_long else 2.8
     if tts_ok:
-        af_trim = 'silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04' if idx == 0 else 'anull'
-        subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-af', af_trim, '-ar', '44100', '-ac', '2', wav_out], check=True)
+        if idx == 0:
+            tr = subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-af', 'silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04', '-ar', '44100', '-ac', '2', wav_out], capture_output=True)
+            if tr.returncode != 0 or probe_dur(wav_out, 0.0) < 0.35:
+                subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-ar', '44100', '-ac', '2', wav_out], check=True)
+        else:
+            subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-ar', '44100', '-ac', '2', wav_out], check=True)
     else:
         subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-t', f'{target_d:.2f}', '-i', 'anullsrc=r=44100:cl=stereo', wav_out], check=True)
 
@@ -165,18 +169,29 @@ for idx, sc in enumerate(scenes):
         synth_sfx(' '.join(toks[:2]) or 'whoosh', sfx_path)
     sfx_events.append({'ms': int(round(scene_timings[idx][2] * 1000)), 'path': os.path.abspath(sfx_path)})
 
-music_globs = (glob.glob('music/long/*.mp3') if is_long else glob.glob('music/short/*.mp3')) + glob.glob('music/*.mp3')
+music_globs = (
+    (glob.glob('music/long/*.mp3') if is_long else glob.glob('music/short/*.mp3'))
+    + glob.glob('music/*.mp3')
+    + glob.glob('assets/music/*.mp3')
+)
 m_files = [m for m in music_globs if valid_audio(m, 8.0)]
+music_path = ''
 if m_files:
     music_path = os.path.abspath(random.choice(m_files))
+    print('Using repository music track:', os.path.basename(music_path), flush=True)
 else:
-    subprocess.run([
-        'ffmpeg', '-y', '-f', 'lavfi',
-        '-i', 'aevalsrc=0.065*sin(2*PI*55.0*t)*(0.65+0.35*sin(2*PI*0.85*t))+0.036*sin(2*PI*82.4*t)*(0.55+0.45*sin(2*PI*0.28*t))+0.020*sin(2*PI*110.0*t)*exp(-2.2*mod(t,1.25)):s=44100:d=45',
-        '-af', 'lowpass=f=215,aecho=0.6:0.75:210:0.28',
-        'dark_cinema_bed.wav'
-    ], check=True)
-    music_path = os.path.abspath('dark_cinema_bed.wav')
+    try:
+        # Strictly comma-free lavfi expression (unescaped commas break FFmpeg filtergraph!)
+        subprocess.run([
+            'ffmpeg', '-y', '-f', 'lavfi',
+            '-i', 'aevalsrc=0.065*sin(2*PI*55.0*t)*(0.65+0.35*sin(2*PI*0.85*t))+0.036*sin(2*PI*82.4*t)*(0.55+0.45*sin(2*PI*0.28*t))+0.018*sin(2*PI*110.0*t)*(0.5+0.5*sin(2*PI*0.4*t)):s=44100:d=45',
+            '-af', 'lowpass=f=215',
+            '-ar', '44100', '-ac', '2',
+            'dark_cinema_bed.wav'
+        ], check=True)
+        music_path = os.path.abspath('dark_cinema_bed.wav')
+    except Exception as me:
+        print('Synth music bed fallback skipped:', me, flush=True)
 
 source_stats = {}
 used_video_ids = set()
@@ -349,6 +364,7 @@ for idx, sc in enumerate(scenes):
     if want_stock and (pexels_key or pixabay_key):
         vid_rel = fetch_stock_video_clip(idx, sc.get('stock_query') or sc.get('visual_spec'), seg_len)
     if not vid_rel and gen_scene_url:
+        print(f'Generating scene {idx + 1}/{len(scenes)} visual via Cloudflare Workers AI...', flush=True)
         img_rel = gen_ai_image(idx, sc, run_qc=True)
 
     remotion_scenes.append({
