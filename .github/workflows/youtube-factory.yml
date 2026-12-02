@@ -33,18 +33,30 @@ jobs:
         env:
           JOB_ID: ${{ inputs.job_id }}
           PAYLOAD_B64: ${{ inputs.payload_b64 }}
-        run: python3 engine/scripts/expand_longform.py
+        run: |
+          set -o pipefail
+          echo "STEP: expand_longform.py" > last_step.txt
+          python3 engine/scripts/expand_longform.py 2>&1 | tee step_error.log
       - name: Prepare Voice, Stock Videos (Pexels/Pixabay), Flux AI Art & Thumbnail
         env:
           JOB_ID: ${{ inputs.job_id }}
           PAYLOAD_B64: ${{ inputs.payload_b64 }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-        run: python3 engine/scripts/prepare_assets.py
+        run: |
+          set -o pipefail
+          echo "STEP: prepare_assets.py" > last_step.txt
+          python3 engine/scripts/prepare_assets.py 2>&1 | tee step_error.log
       - name: Render Remotion Video (16:9 Long or 9:16 Short) & Sidechain Audio Mix
-        run: node engine/scripts/render_and_mix.mjs
+        run: |
+          set -o pipefail
+          echo "STEP: render_and_mix.mjs" > last_step.txt
+          node engine/scripts/render_and_mix.mjs 2>&1 | tee step_error.log
       - name: Run Technical QC
-        run: python3 engine/scripts/tech_qc.py
+        run: |
+          set -o pipefail
+          echo "STEP: tech_qc.py" > last_step.txt
+          python3 engine/scripts/tech_qc.py 2>&1 | tee step_error.log
       - name: Upload Release Assets & Send Complete Pack to Telegram Worker
         if: always()
         env:
@@ -63,7 +75,12 @@ jobs:
           video_url, asset_api_url, thumb_url, err = '', '', '', ''
 
           if not os.path.exists('output.mp4'):
-              err = 'Render or script expansion failed. Check GitHub Actions log for details.'
+              step_name = open('last_step.txt').read().strip() if os.path.exists('last_step.txt') else 'STEP: install/init'
+              tail = ''
+              if os.path.exists('step_error.log'):
+                  lines = [ln.strip() for ln in open('step_error.log', errors='ignore').read().splitlines() if ln.strip()]
+                  tail = ' | '.join(lines[-5:])[-420:]
+              err = f"{step_name} FAILED -> {tail or 'Check GitHub Actions log'}" 
           else:
               try:
                   h = {'Authorization': f"Bearer {os.environ['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'}
