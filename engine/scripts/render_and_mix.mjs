@@ -8,7 +8,7 @@ const rootDir = process.cwd();
 const props = JSON.parse(fs.readFileSync(path.join(rootDir, 'engine/public/props.json'), 'utf-8'));
 const audioPlan = JSON.parse(fs.readFileSync(path.join(rootDir, 'audio_plan.json'), 'utf-8'));
 
-console.log('Bundling Remotion v16 IG Engine...');
+console.log('Bundling Beyond Known YouTube Studio Engine...');
 const serveUrl = await bundle({
   entryPoint: path.join(rootDir, 'engine/src/index.jsx'),
   publicDir: path.join(rootDir, 'engine/public'),
@@ -20,21 +20,21 @@ const composition = await selectComposition({
   inputProps: props,
 });
 
-console.log('Rendering frames:', composition.durationInFrames, composition.width + 'x' + composition.height, 'Format:', props.format, 'Template:', props.template);
+console.log('Rendering frames:', composition.durationInFrames, composition.width + 'x' + composition.height, 'Format:', props.format);
 await renderMedia({
   composition,
   serveUrl,
   codec: 'h264',
-  crf: 21,
+  crf: audioPlan.is_long ? 23 : 21,
   pixelFormat: 'yuv420p',
   outputLocation: path.join(rootDir, 'raw_remotion.mp4'),
   inputProps: props,
   concurrency: 2,
 });
 
-console.log('Mixing mastered voice + ducked music + SFX...');
+console.log('Mixing voice + punchy ducked dark music + SFX...');
 const totalSec = Number(audioPlan.total_sec) || composition.durationInFrames / 30;
-const fadeOut = Math.max(0.8, totalSec - 1.4);
+const fadeOut = Math.max(0.8, totalSec - 1.5);
 const args = ['-y', '-i', 'raw_remotion.mp4', '-i', 'voice_master.wav'];
 const chains = [];
 const mixIns = [];
@@ -42,23 +42,25 @@ let inIdx = 2;
 
 if (audioPlan.music_path && fs.existsSync(audioPlan.music_path)) {
   args.push('-stream_loop', '-1', '-i', audioPlan.music_path);
-  chains.push('[1:a]volume=1.20,apad,asplit=2[v_main][v_sc]');
-  chains.push(`[${inIdx}:a]volume=0.16,afade=t=in:st=0:d=0.5,afade=t=out:st=${fadeOut.toFixed(2)}:d=1.3[m_raw]`);
-  chains.push('[m_raw][v_sc]sidechaincompress=threshold=0.025:ratio=5:attack=25:release=320:makeup=1[m_duck]');
+  chains.push('[1:a]volume=1.22,apad,asplit=2[v_main][v_sc]');
+  const musicVol = audioPlan.is_long ? '0.18' : '0.28';
+  const fadeInFilter = audioPlan.is_long ? 'afade=t=in:st=0:d=0.6,' : '';
+  chains.push(`[${inIdx}:a]volume=${musicVol},${fadeInFilter}afade=t=out:st=${fadeOut.toFixed(2)}:d=1.4[m_raw]`);
+  chains.push('[m_raw][v_sc]sidechaincompress=threshold=0.02:ratio=6:attack=18:release=300:makeup=1[m_duck]');
   mixIns.push('[v_main]', '[m_duck]');
   inIdx++;
 } else {
-  chains.push('[1:a]volume=1.20,apad[v_main]');
+  chains.push('[1:a]volume=1.22,apad[v_main]');
   mixIns.push('[v_main]');
 }
 
-const sfxList = (audioPlan.sfx_events || []).slice(0, 14);
+const sfxList = (audioPlan.sfx_events || []).slice(0, 22);
 for (let i = 0; i < sfxList.length; i++) {
   const ev = sfxList[i];
   if (!ev.path || !fs.existsSync(ev.path)) continue;
   args.push('-i', ev.path);
   const ms = Math.max(0, Number(ev.ms) || 0);
-  chains.push(`[${inIdx}:a]volume=0.30,adelay=${ms}|${ms}[sfx${i}]`);
+  chains.push(`[${inIdx}:a]volume=0.28,adelay=${ms}|${ms}[sfx${i}]`);
   mixIns.push(`[sfx${i}]`);
   inIdx++;
 }
