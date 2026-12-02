@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { bundle } from '@remotion/bundler';
@@ -20,7 +21,9 @@ const composition = await selectComposition({
   inputProps: props,
 });
 
-console.log('Rendering frames:', composition.durationInFrames, composition.width + 'x' + composition.height, 'Format:', props.format);
+const cpuCount = Math.max(2, Math.min(4, os.cpus()?.length || 2));
+console.log('Rendering frames:', composition.durationInFrames, composition.width + 'x' + composition.height, 'Format:', props.format, 'Shots:', (props.scenes || []).length, 'Concurrency:', cpuCount);
+let lastLoggedBucket = -1;
 await renderMedia({
   composition,
   serveUrl,
@@ -29,10 +32,13 @@ await renderMedia({
   pixelFormat: 'yuv420p',
   outputLocation: path.join(rootDir, 'raw_remotion.mp4'),
   inputProps: props,
-  concurrency: 2,
+  concurrency: cpuCount,
   onProgress: ({ progress }) => {
-    const pct = Math.round(progress * 100);
-    if (pct % 20 === 0) console.log(`Remotion render progress: ${pct}%`);
+    const bucket = Math.floor(progress * 10);
+    if (bucket > lastLoggedBucket) {
+      lastLoggedBucket = bucket;
+      console.log(`Remotion render progress: ${bucket * 10}%`);
+    }
   },
 });
 
@@ -58,7 +64,7 @@ if (audioPlan.music_path && fs.existsSync(audioPlan.music_path)) {
   mixIns.push('[v_main]');
 }
 
-const sfxList = (audioPlan.sfx_events || []).slice(0, 22);
+const sfxList = (audioPlan.sfx_events || []).slice(0, 36);
 for (let i = 0; i < sfxList.length; i++) {
   const ev = sfxList[i];
   if (!ev.path || !fs.existsSync(ev.path)) continue;

@@ -1,4 +1,4 @@
-name: Beyond Known YouTube Studio Factory v1
+name: Beyond Known YouTube Studio Factory v1.4
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   build-youtube-video:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,7 +29,7 @@ jobs:
           pip install -q edge-tts pillow requests
           npm --prefix engine install --no-audit --no-fund
           npx --prefix engine remotion browser ensure
-      - name: Expand Multi-Act Long-Form Script (if Long-Form)
+      - name: Expand Multi-Act Long-Form Shot Plan (8-10m, 45-60 shots) or Short Blueprint
         env:
           JOB_ID: ${{ inputs.job_id }}
           PAYLOAD_B64: ${{ inputs.payload_b64 }}
@@ -37,7 +37,15 @@ jobs:
           set -o pipefail
           echo "STEP: expand_longform.py" > last_step.txt
           python3 engine/scripts/expand_longform.py 2>&1 | tee step_error.log
-      - name: Prepare Voice, Stock Videos (Pexels/Pixabay), Flux AI Art & Thumbnail
+      - name: Validate Blueprint Schema, Shots & Safety (Max 1 Auto-Repair)
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          PAYLOAD_B64: ${{ inputs.payload_b64 }}
+        run: |
+          set -o pipefail
+          echo "STEP: validate_blueprint.py" > last_step.txt
+          python3 engine/scripts/validate_blueprint.py 2>&1 | tee step_error.log
+      - name: Prepare Voice, Verified Wikimedia/NASA/Stock Media, Asset Registry & Flux AI Art
         env:
           JOB_ID: ${{ inputs.job_id }}
           PAYLOAD_B64: ${{ inputs.payload_b64 }}
@@ -57,7 +65,7 @@ jobs:
           set -o pipefail
           echo "STEP: tech_qc.py" > last_step.txt
           python3 engine/scripts/tech_qc.py 2>&1 | tee step_error.log
-      - name: Upload Release Assets & Send Complete Pack to Telegram Worker
+      - name: Upload Release Assets, Register Reusable AI Assets & Callback Worker
         if: always()
         env:
           JOB_ID: ${{ inputs.job_id }}
@@ -69,18 +77,22 @@ jobs:
           import os, json, base64, requests
           payload = json.loads(base64.b64decode(os.environ['PAYLOAD_B64']).decode('utf-8'))
           cb_url = payload.get('callback_url', '')
+          reg_url = payload.get('asset_register_url', '')
           cb_token = payload.get('cb_token', '')
           rmeta = json.load(open('render_meta.json')) if os.path.exists('render_meta.json') else {}
           qcrep = json.load(open('qc_report.json')) if os.path.exists('qc_report.json') else {}
-          video_url, asset_api_url, thumb_url, err = '', '', '', ''
+          valrep = json.load(open('validation_report.json')) if os.path.exists('validation_report.json') else {}
+          if valrep:
+              rmeta['validation'] = {'pass': valrep.get('pass'), 'repaired': valrep.get('repaired'), 'stats': valrep.get('stats')}
+          video_url, asset_api_url, thumb_url, registry_url, err = '', '', '', '', ''
 
           if not os.path.exists('output.mp4'):
               step_name = open('last_step.txt').read().strip() if os.path.exists('last_step.txt') else 'STEP: install/init'
               tail = ''
               if os.path.exists('step_error.log'):
                   lines = [ln.strip() for ln in open('step_error.log', errors='ignore').read().splitlines() if ln.strip()]
-                  tail = ' | '.join(lines[-5:])[-420:]
-              err = f"{step_name} FAILED -> {tail or 'Check GitHub Actions log'}" 
+                  tail = ' | '.join(lines[-6:])[-460:]
+              err = f"{step_name} FAILED -> {tail or 'Check GitHub Actions log'}"
           else:
               try:
                   h = {'Authorization': f"Bearer {os.environ['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'}
@@ -98,6 +110,31 @@ jobs:
                       with open('thumbnail.jpg', 'rb') as tf:
                           a2 = requests.post(base_up + '?name=thumbnail.jpg', headers={**h, 'Content-Type': 'image/jpeg'}, data=tf.read()).json()
                       thumb_url = a2.get('browser_download_url', '')
+                  if os.path.exists('asset_registry_report.json'):
+                      rep_data = json.load(open('asset_registry_report.json', encoding='utf-8'))
+                      # Upload up to 10 key reusable AI scene images to GitHub Release so they have permanent URLs for cross-project D1 reuse
+                      reusable_ai = [a for a in (rep_data.get('assets') or []) if not a.get('remote_url') and a.get('reuse_allowed') and a.get('imageFile')][:10]
+                      registered_ai = []
+                      for idx_a, ra in enumerate(reusable_ai):
+                          fp = os.path.join('engine/public', ra['imageFile'])
+                          if not os.path.exists(fp):
+                              continue
+                          fname = f"asset_{idx_a}_{os.path.basename(fp)}"
+                          with open(fp, 'rb') as af:
+                              ar = requests.post(base_up + f'?name={fname}', headers={**h, 'Content-Type': 'image/jpeg'}, data=af.read()).json()
+                          dl = ar.get('browser_download_url', '')
+                          if dl:
+                              ra['remote_url'] = dl
+                              registered_ai.append(ra)
+                      if registered_ai and reg_url:
+                          try:
+                              requests.post(reg_url, headers={'x-cb-token': cb_token}, json={'job_id': os.environ['JOB_ID'], 'aspect': rep_data.get('aspect', '16:9'), 'assets': registered_ai}, timeout=20)
+                          except Exception:
+                              pass
+                      json.dump(rep_data, open('asset_registry_report.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+                      with open('asset_registry_report.json', 'rb') as rf:
+                          a3 = requests.post(base_up + '?name=asset_registry_report.json', headers={**h, 'Content-Type': 'application/json'}, data=rf.read()).json()
+                      registry_url = a3.get('browser_download_url', '')
               except Exception as e:
                   err = f'Release upload error: {e}'
 
@@ -109,6 +146,7 @@ jobs:
               'video_url': video_url,
               'asset_api_url': asset_api_url,
               'thumb_url': thumb_url,
+              'registry_url': registry_url,
               'render_meta': rmeta,
               'qc_report': qcrep,
               'error': err,

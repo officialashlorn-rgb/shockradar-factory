@@ -325,19 +325,23 @@ const CinematicScene = ({ scene, durFrames, palette, isLandscape }) => {
 
 const ShortsKaraokeSubtitles = ({ words, accent }) => {
   const frame = useCurrentFrame();
-  if (!words || !words.length) return null;
-  const groups = [];
-  let cur = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    const sceneChanged = cur.length > 0 && w.sceneIdx !== undefined && cur[0].sceneIdx !== w.sceneIdx;
-    if (sceneChanged || cur.length >= 3) {
-      groups.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
-      cur = [];
+  const groups = React.useMemo(() => {
+    if (!words || !words.length) return [];
+    const out = [];
+    let cur = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const sceneChanged = cur.length > 0 && w.sceneIdx !== undefined && cur[0].sceneIdx !== w.sceneIdx;
+      if (sceneChanged || cur.length >= 3) {
+        out.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
+        cur = [];
+      }
+      cur.push(w);
     }
-    cur.push(w);
-  }
-  if (cur.length) groups.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
+    if (cur.length) out.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
+    return out;
+  }, [words]);
+  if (!groups.length) return null;
 
   const active = groups.find((g) => frame >= g.start - 1 && frame <= g.end + 2);
   if (!active) return null;
@@ -388,20 +392,24 @@ const ShortsKaraokeSubtitles = ({ words, accent }) => {
 
 const LongFormDocumentaryCaptions = ({ words, accent }) => {
   const frame = useCurrentFrame();
-  if (!words || !words.length) return null;
-  const groups = [];
-  let cur = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    const sceneChanged = cur.length > 0 && w.sceneIdx !== undefined && cur[0].sceneIdx !== w.sceneIdx;
-    const endsSentence = cur.length >= 4 && /[.!?]$/.test(cur[cur.length - 1].text || '');
-    if (sceneChanged || endsSentence || cur.length >= 9) {
-      groups.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
-      cur = [];
+  const groups = React.useMemo(() => {
+    if (!words || !words.length) return [];
+    const out = [];
+    let cur = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const sceneChanged = cur.length > 0 && w.sceneIdx !== undefined && cur[0].sceneIdx !== w.sceneIdx;
+      const endsSentence = cur.length >= 4 && /[.!?]$/.test(cur[cur.length - 1].text || '');
+      if (sceneChanged || endsSentence || cur.length >= 9) {
+        out.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
+        cur = [];
+      }
+      cur.push(w);
     }
-    cur.push(w);
-  }
-  if (cur.length) groups.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
+    if (cur.length) out.push({ start: cur[0].startFrame, end: cur[cur.length - 1].endFrame, items: cur });
+    return out;
+  }, [words]);
+  if (!groups.length) return null;
 
   const active = groups.find((g) => frame >= g.start - 1 && frame <= g.end + 2);
   if (!active) return null;

@@ -1,4 +1,5 @@
-import os, io, re, json, glob, math, time, base64, random, asyncio, subprocess, requests
+import os, io, re, json, glob, math, time, base64, random, hashlib, asyncio, subprocess, requests
+from html import unescape as html_unescape
 import edge_tts
 from PIL import Image, ImageOps, ImageStat, ImageDraw, ImageFont
 
@@ -7,34 +8,103 @@ bp = json.load(open('expanded_blueprint.json', encoding='utf-8')) if os.path.exi
 fmt = payload.get('format', 'short')
 is_long = (fmt == 'long')
 W, H = (1920, 1080) if is_long else (1080, 1920)
+ASPECT_STR = '16:9' if is_long else '9:16'
 FPS = 30
 brand_voice = payload.get('voice_name') or 'en-US-AndrewMultilingualNeural'
 gen_scene_url = payload.get('gen_scene_url', '')
 qc_scene_url = payload.get('qc_scene_url', '')
+asset_lookup_url = payload.get('asset_lookup_url', '')
+asset_register_url = payload.get('asset_register_url', '')
 cb_token = payload.get('cb_token', '')
 pexels_key = (os.environ.get('PEXELS_API_KEY') or '').strip()
 pixabay_key = (os.environ.get('PIXABAY_API_KEY') or '').strip()
 job_id = os.environ['JOB_ID']
 scenes = bp.get('scenes') or []
 palette = payload.get('palette') or {'bg': '#07090F', 'accent': '#F5B82E'}
+era_bible = bp.get('era_style_bible') if isinstance(bp.get('era_style_bible'), dict) else {}
+era_style_suffix = str(era_bible.get('visual_style_suffix') or '').strip()
+era_forbidden = str(era_bible.get('forbidden_anachronisms') or '').strip()
+doc_topic = str(bp.get('title') or (payload.get('idea') or {}).get('title') or 'historical documentary').strip()
 
 os.makedirs('assets/sfx', exist_ok=True)
 os.makedirs('engine/public/scenes', exist_ok=True)
 os.makedirs('engine/public/clips', exist_ok=True)
 
-UA = {'User-Agent': 'BeyondKnownStudio/1.2 (https://youtube.com/@beyondknown_fact; contact@beyondknown.media)'}
+UA = {'User-Agent': 'BeyondKnownStudio/1.4 (https://youtube.com/@beyondknown_fact; contact@beyondknown.media)'}
 
 SPACE_ALLOW_WORDS = {
     'space', 'planet', 'earth', 'moon', 'sun', 'solar', 'star', 'stars', 'galaxy', 'nebula', 'asteroid',
     'meteor', 'comet', 'orbit', 'cosmos', 'universe', 'mars', 'jupiter', 'saturn', 'venus', 'mercury',
-    'black hole', 'supernova', 'eclipse', 'atmosphere', 'astronaut', 'rocket', 'satellite', 'telescope',
-    'voyager', 'apollo', 'spacecraft', 'lunar', 'gravity', 'supercontinent', 'impact', 'ice age', 'snowball earth'
+    'black hole', 'supernova', 'eclipse', 'atmosphere', 'stratosphere', 'astronaut', 'rocket', 'satellite',
+    'telescope', 'voyager', 'apollo', 'spacecraft', 'lunar', 'gravity', 'volcanic plume', 'ice age', 'horizon'
 }
 SPACE_BLOCK_WORDS = {
     'dinosaur', 'dinosaurs', 't-rex', 'tyrannosaurus', 'velociraptor', 'viking', 'vikings', 'roman', 'rome',
-    'assassin', 'assassins', 'alamut', 'persian', 'achaemenid', 'medieval', 'castle', 'knight', 'pharaoh',
-    'pyramid', 'samurai', 'spartan', 'gladiator', 'emperor', 'king', 'queen', 'sword', 'battle', 'soldier'
+    'assassin', 'assassins', 'alamut', 'persian', 'achaemenid', 'sasanian', 'medieval', 'castle', 'knight',
+    'pharaoh', 'pyramid', 'samurai', 'spartan', 'gladiator', 'emperor', 'king', 'queen', 'sword', 'battle', 'soldier'
 }
+
+def strip_html(raw):
+    txt = html_unescape(str(raw or ''))
+    txt = re.sub(r'<[^>]+>', ' ', txt)
+    return ' '.join(txt.split()).strip()
+
+def verify_wikimedia_license(extmeta):
+    """
+    Strictly verifies Wikimedia Commons extmetadata licensing.
+    Returns dict with title, author, license_name, license_url, attribution_text, license_verified.
+    NEVER marks unknown, non-commercial (NC), no-derivatives (ND), fair-use, or copyrighted files as verified!
+    """
+    if not isinstance(extmeta, dict):
+        return {
+            'title': '', 'author': '', 'license_name': 'Unknown', 'license_url': '',
+            'attribution_text': '', 'license_verified': False, 'reject_reason': 'missing_extmetadata'
+        }
+
+    def meta_val(k):
+        v = extmeta.get(k)
+        return strip_html(v.get('value') if isinstance(v, dict) else v)
+
+    lic_short = meta_val('LicenseShortName')
+    lic_url = meta_val('LicenseUrl')
+    usage = meta_val('UsageTerms')
+    author = meta_val('Artist') or meta_val('Credit') or 'Unknown Creator'
+    obj_name = meta_val('ObjectName')
+    attrib_raw = meta_val('Attribution')
+    attrib_req = meta_val('AttributionRequired').lower()
+    copyrighted = meta_val('Copyrighted').lower()
+
+    low_all = f"{lic_short} {usage} {lic_url}".lower()
+
+    # Hard block restrictive or unverifiable licenses
+    if not lic_short:
+        return {'title': obj_name, 'author': author, 'license_name': 'Unknown', 'license_url': lic_url, 'attribution_text': '', 'license_verified': False, 'reject_reason': 'empty_license'}
+
+    blocked_tokens = ('non-commercial', 'noncommercial', '-nc', 'nc-', 'no-derivatives', 'noderivatives', '-nd', 'nd-', 'fair use', 'all rights reserved', 'copyrighted free use?no')
+    if any(bt in low_all for bt in blocked_tokens):
+        return {'title': obj_name, 'author': author, 'license_name': lic_short, 'license_url': lic_url, 'attribution_text': '', 'license_verified': False, 'reject_reason': f'restricted_license:{lic_short}'}
+
+    is_pd = bool(re.search(r'\b(public\s*domain|pd[-_\s]|pd$|cc0)\b', low_all)) or copyrighted == 'false'
+    is_cc_open = bool(re.search(r'\bcc[-\s]?by(?:[-\s]?sa)?\b', low_all))
+
+    verified = bool(is_pd or is_cc_open)
+    if not verified:
+        return {'title': obj_name, 'author': author, 'license_name': lic_short, 'license_url': lic_url, 'attribution_text': '', 'license_verified': False, 'reject_reason': f'unverified_license:{lic_short}'}
+
+    attrib_text = attrib_raw or f"{obj_name or 'Archival Image'} by {author[:80]} ({lic_short})"
+    if attrib_req == 'true' and author.lower() == 'unknown creator' and not attrib_raw:
+        # Attribution explicitly required yet no creator metadata -> play safe, mark unverified
+        return {'title': obj_name, 'author': author, 'license_name': lic_short, 'license_url': lic_url, 'attribution_text': attrib_text, 'license_verified': False, 'reject_reason': 'missing_required_author'}
+
+    return {
+        'title': obj_name,
+        'author': author[:120],
+        'license_name': lic_short[:80],
+        'license_url': lic_url[:260],
+        'attribution_text': attrib_text[:240],
+        'license_verified': True,
+        'reject_reason': '',
+    }
 
 def is_nasa_domain_safe(narration, query):
     low = f"{narration} {query}".lower()
@@ -79,7 +149,9 @@ async def synth_scene_tts(txt, out_mp3, vname, rate_str):
                     wlist.append((s, s + max(d, 0.08), w))
     return wlist
 
-# 1. Single Consistent Natural Narrator
+# =========================================================
+# 1. SINGLE CONSISTENT NATURAL NARRATOR & REAL AUDIO TIMING (100% PRESERVED)
+# =========================================================
 rate_str = '+0%' if is_long else '+4%'
 concat_list = []
 all_words = []
@@ -118,8 +190,8 @@ for idx, sc in enumerate(scenes):
         subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-t', f'{target_d:.2f}', '-i', 'anullsrc=r=44100:cl=stereo', wav_out], check=True)
 
     seg_dur = probe_dur(wav_out, target_d)
-    default_pause = 260 if is_long else 110
-    pause_sec = min(0.55, max(0.0, float(sc.get('pause_after_ms') or default_pause) / 1000.0))
+    default_pause = 220 if is_long else 110
+    pause_sec = min(0.55, max(0.0, float(sc.get('pause_after_ms') if sc.get('pause_after_ms') is not None else default_pause) / 1000.0))
     if not is_long and idx == len(scenes) - 1:
         pause_sec = 0.0
 
@@ -164,8 +236,11 @@ with open('voice_concat.txt', 'w') as cf:
 subprocess.run(['ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', 'voice_concat.txt', '-af', 'highpass=f=75,acompressor=threshold=-18dB:ratio=2.8:attack=5:release=60,loudnorm=I=-14:TP=-1.5:LRA=8', '-ar', '44100', '-ac', '2', 'voice_master.wav'], check=True)
 total_sec = max(cursor_sec + (0.40 if is_long else 0.12), probe_dur('voice_master.wav', cursor_sec) + (0.30 if is_long else 0.08))
 total_frames = int(math.ceil(total_sec * FPS))
+print(f'Master audio locked: {total_sec:.1f}s ({total_frames} frames, {len(all_words)} words, {len(scenes)} shots)', flush=True)
 
-# 2. SFX + Music Bed (Checks music/ AND assets/music/ + Comma-Free Fallback!)
+# =========================================================
+# 2. SFX + MUSIC BED (SCALED CLEANLY FOR 45-60 SHOTS)
+# =========================================================
 def valid_audio(path, min_dur=0.12):
     return os.path.exists(path) and os.path.getsize(path) > 2000 and probe_dur(path, 0.0) >= min_dur
 
@@ -181,15 +256,20 @@ def synth_sfx(cue, out_mp3):
 sfx_events = []
 SFX_STOP = {'a','an','the','sound','effect','effects','sfx','audio','sudden','final','subtle','soft','loud'}
 for idx, sc in enumerate(scenes):
-    raw_cue = str(sc.get('sfx_cue') or 'whoosh').strip()
-    if 'silence' in raw_cue.lower() or 'none' in raw_cue.lower():
+    raw_cue = str(sc.get('sfx_cue') or ('silence' if is_long else 'whoosh')).strip()
+    if 'silence' in raw_cue.lower() or 'none' in raw_cue.lower() or not raw_cue:
+        continue
+    # On 45-60 shot long-form documentaries, keep SFX tastefully spaced (always on chapter/stat/quote or >= 12s apart)
+    ts_ms = int(round(scene_timings[idx][2] * 1000))
+    is_special = str(sc.get('visual_component') or '') in ('chapter_card', 'stat_callout', 'quote_card') or idx == 0
+    if is_long and not is_special and sfx_events and (ts_ms - sfx_events[-1]['ms']) < 11000:
         continue
     toks = [t for t in re.findall(r'[a-z0-9]+', raw_cue.lower()) if t not in SFX_STOP]
     slug = '_'.join(toks[:2])[:28] or 'whoosh'
     sfx_path = f'assets/sfx/{slug}.mp3'
     if not valid_audio(sfx_path):
         synth_sfx(' '.join(toks[:2]) or 'whoosh', sfx_path)
-    sfx_events.append({'ms': int(round(scene_timings[idx][2] * 1000)), 'path': os.path.abspath(sfx_path)})
+    sfx_events.append({'ms': ts_ms, 'path': os.path.abspath(sfx_path)})
 
 music_globs = (
     (glob.glob('music/long/*.mp3') if is_long else glob.glob('music/short/*.mp3'))
@@ -213,12 +293,41 @@ else:
     except Exception as me:
         print('Synth music bed skipped:', me, flush=True)
 
-# 3. AI-VERIFIED MULTI-SOURCE MEDIA ENGINE (NASA + Wikimedia Commons + Pixabay/Pexels + Flux AI Fallback)
+# =========================================================
+# 3. ASSET REGISTRY (LOCAL + D1 CROSS-PROJECT) + VERIFIED MULTI-SOURCE MEDIA
+# =========================================================
 source_stats = {}
 used_media_ids = set()
 gate2_scores = []
 gate2_retries = 0
 remotion_scenes = []
+
+# Intra-job Asset Registry: key -> {'asset_id', 'imageFile', 'videoFile', 'meta'}
+local_registry_by_key = {}
+local_registry_by_sig = {}
+job_registered_assets = []
+verified_attributions = []
+seen_attrib_urls = set()
+
+def record_job_asset(asset_entry, asset_key='', sig_key=''):
+    job_registered_assets.append(asset_entry)
+    if asset_key:
+        local_registry_by_key[asset_key] = asset_entry
+    if sig_key:
+        local_registry_by_sig[sig_key] = asset_entry
+    if asset_entry.get('source_type') in ('WIKIMEDIA', 'NASA') and asset_entry.get('license_verified'):
+        u_key = asset_entry.get('file_page_url') or asset_entry.get('remote_url') or asset_entry.get('title')
+        if u_key and u_key not in seen_attrib_urls:
+            seen_attrib_urls.add(u_key)
+            verified_attributions.append({
+                'title': asset_entry.get('title', ''),
+                'file_page_url': asset_entry.get('file_page_url', ''),
+                'author': asset_entry.get('author', ''),
+                'license_name': asset_entry.get('license_name', ''),
+                'license_url': asset_entry.get('license_url', ''),
+                'attribution_text': asset_entry.get('attribution_text', ''),
+                'source_type': asset_entry.get('source_type', ''),
+            })
 
 def image_has_detail(im):
     try:
@@ -228,11 +337,11 @@ def image_has_detail(im):
         return True
 
 def verify_external_media_with_ai(pil_img, sc, provider_name, source_title):
-    """Strict AI Vision Relevance Gate: Rejects mismatched footage (e.g. stars for dinosaurs!) immediately."""
+    """Strict AI Vision Relevance Gate with Era Anachronism Awareness."""
     if not qc_scene_url:
         return False, 0.0
     try:
-        time.sleep(1.0)
+        time.sleep(0.8)
         thumb = pil_img.copy()
         thumb.thumbnail((512, 512))
         tb = io.BytesIO()
@@ -245,6 +354,7 @@ def verify_external_media_with_ai(pil_img, sc, provider_name, source_title):
                 'mode': 'external_relevance',
                 'media_provider': provider_name,
                 'source_title': source_title,
+                'forbidden_anachronisms': era_forbidden,
                 'image_b64': base64.b64encode(tb.getvalue()).decode(),
                 'mime': 'image/jpeg',
                 'narration': sc.get('narration', ''),
@@ -261,6 +371,78 @@ def verify_external_media_with_ai(pil_img, sc, provider_name, source_title):
     except Exception as e:
         print(f'  AI Relevance warn [{provider_name}]:', e, flush=True)
     return False, 0.0
+
+def lookup_cross_project_asset(idx, sc, m_query):
+    """Optional cross-project D1 Asset Registry lookup. Never blocks rendering on error; AI Vision verifies relevance."""
+    if not asset_lookup_url:
+        return None
+    q_text = m_query or str(sc.get('visual_spec') or '')[:100]
+    if not q_text.strip():
+        return None
+    try:
+        r = requests.post(
+            asset_lookup_url,
+            headers={'x-cb-token': cb_token},
+            json={
+                'job_id': job_id,
+                'aspect': ASPECT_STR,
+                'topic': doc_topic,
+                'query': q_text,
+                'exclude_ids': list(used_media_ids)[:60],
+            },
+            timeout=10,
+        )
+        if not r.ok:
+            return None
+        matches = (r.json().get('matches') or [])[:2]
+        for m in matches:
+            aid = str(m.get('asset_id') or '')
+            rurl = str(m.get('remote_url') or '')
+            if not aid or not rurl or aid in used_media_ids or not m.get('license_verified'):
+                continue
+            if str(m.get('source_type') or '') == 'NASA' and not is_nasa_domain_safe(sc.get('narration', ''), q_text):
+                continue
+            # Only reuse image assets safely across projects via fast download + AI Vision relevance check
+            if rurl.lower().endswith(('.mp4', '.mov', '.webm')):
+                continue
+            ir = requests.get(rurl, headers=UA, timeout=18)
+            if not (ir.ok and len(ir.content) > 12000):
+                continue
+            im = Image.open(io.BytesIO(ir.content)).convert('RGB')
+            if min(im.size) < 420 or not image_has_detail(im):
+                continue
+            ok, sc_val = verify_external_media_with_ai(im, sc, f"REGISTRY-{m.get('source_type', 'ASSET')}", str(m.get('title') or q_text))
+            if ok:
+                out_rel = f'scenes/scene_{idx}.jpg'
+                out_abs = os.path.join('engine/public', out_rel)
+                ImageOps.fit(im, (W, H), method=Image.Resampling.LANCZOS).save(out_abs, 'JPEG', quality=91)
+                used_media_ids.add(aid)
+                source_stats['REGISTRY-REUSE'] = source_stats.get('REGISTRY-REUSE', 0) + 1
+                gate2_scores.append(sc_val)
+                return {
+                    'asset_id': aid,
+                    'file_path': out_rel,
+                    'imageFile': out_rel,
+                    'videoFile': '',
+                    'remote_url': rurl,
+                    'source_type': str(m.get('source_type') or 'WIKIMEDIA'),
+                    'topic': doc_topic,
+                    'query': q_text,
+                    'description': str(m.get('description') or ''),
+                    'title': str(m.get('title') or ''),
+                    'file_page_url': str(m.get('file_page_url') or ''),
+                    'author': str(m.get('author') or ''),
+                    'license_name': str(m.get('license_name') or ''),
+                    'license_url': str(m.get('license_url') or ''),
+                    'attribution_text': str(m.get('attribution_text') or ''),
+                    'license_verified': True,
+                    'reuse_allowed': True,
+                    'width': W,
+                    'height': H,
+                }
+    except Exception as e:
+        print(f'  Registry lookup skipped (non-fatal): {e}', flush=True)
+    return None
 
 def transcode_and_verify_video(idx, raw_mp4, need_dur, sc, provider_name, source_title):
     out_rel = f'clips/clip_{idx}.mp4'
@@ -292,21 +474,22 @@ def transcode_and_verify_video(idx, raw_mp4, need_dur, sc, provider_name, source
     return ''
 
 def fetch_nasa_video(idx, query, need_dur, sc):
-    """100% FREE Keyless NASA Video API — Strictly domain-checked & AI Vision verified!"""
+    """100% FREE Keyless NASA Video API — Domain-guarded, Public Domain verified, AI Vision verified!"""
     if not is_nasa_domain_safe(sc.get('narration', ''), query):
         print(f'Scene {idx+1}: NASA blocked by domain safety guard (not a space/cosmos scene).', flush=True)
-        return ''
+        return None
     clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:4]) or 'earth from space'
     try:
         r = requests.get('https://images-api.nasa.gov/search', params={'q': clean_q, 'media_type': 'video', 'page_size': 6}, headers=UA, timeout=15)
         if not r.ok:
-            return ''
+            return None
         items = ((r.json().get('collection') or {}).get('items') or [])[:4]
         for it in items:
             d0 = (it.get('data') or [{}])[0]
-            nid = f"nasa_{d0.get('nasa_id', '')}"
+            raw_nid = str(d0.get('nasa_id') or '')
+            nid = f"nasa_{raw_nid}"
             title = str(d0.get('title') or clean_q)
-            if not nid or nid in used_media_ids:
+            if not raw_nid or nid in used_media_ids:
                 continue
             href = it.get('href')
             if not href:
@@ -315,7 +498,6 @@ def fetch_nasa_video(idx, query, need_dur, sc):
             if not ar.ok:
                 continue
             assets = [u for u in ar.json() if isinstance(u, str) and u.lower().endswith('.mp4')]
-            # Prefer ~medium or ~mobile mp4 so download is fast and clean
             mp4_url = next((u for u in assets if '~medium.mp4' in u), next((u for u in assets if '~small.mp4' in u or '~mobile.mp4' in u), assets[0] if assets else ''))
             if not mp4_url:
                 continue
@@ -327,35 +509,63 @@ def fetch_nasa_video(idx, query, need_dur, sc):
             rel = transcode_and_verify_video(idx, raw_mp4, need_dur, sc, 'NASA-VID', title)
             if rel:
                 used_media_ids.add(nid)
-                return rel
+                page_url = f"https://images.nasa.gov/details/{raw_nid}"
+                return {
+                    'asset_id': nid,
+                    'file_path': rel,
+                    'imageFile': '',
+                    'videoFile': rel,
+                    'remote_url': mp4_url,
+                    'source_type': 'NASA',
+                    'topic': doc_topic,
+                    'query': clean_q,
+                    'description': str(d0.get('description') or title)[:220],
+                    'title': title[:140],
+                    'file_page_url': page_url,
+                    'author': 'NASA',
+                    'license_name': 'Public domain (NASA)',
+                    'license_url': 'https://www.nasa.gov/nasa-brand-center/images-and-media/',
+                    'attribution_text': f'"{title[:90]}" — Courtesy of NASA ({page_url})',
+                    'license_verified': True,
+                    'reuse_allowed': True,
+                    'width': W,
+                    'height': H,
+                }
     except Exception as e:
         print(f'Scene {idx+1} NASA warn:', e, flush=True)
-    return ''
+    return None
 
 def fetch_wikimedia_image(idx, query, sc):
-    """100% FREE Keyless Wikimedia Commons Real Historical Photos/Ruins/Fossils — AI Vision verified!"""
+    """100% FREE Keyless Wikimedia Commons with STRICT extmetadata license verification + attribution capture."""
     clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:4])
     if not clean_q:
-        return ''
+        return None
     out_rel = f'scenes/scene_{idx}.jpg'
     out_abs = os.path.join('engine/public', out_rel)
     try:
         r = requests.get(
             'https://commons.wikimedia.org/w/api.php',
-            params={'action': 'query', 'list': 'search', 'srnamespace': 6, 'srsearch': f'{clean_q} filetype:bitmap', 'srlimit': 6, 'format': 'json'},
+            params={'action': 'query', 'list': 'search', 'srnamespace': 6, 'srsearch': f'{clean_q} filetype:bitmap', 'srlimit': 8, 'format': 'json'},
             headers=UA,
             timeout=12,
         )
         if not r.ok:
-            return ''
-        hits = ((r.json().get('query') or {}).get('search') or [])[:4]
+            return None
+        hits = ((r.json().get('query') or {}).get('search') or [])[:5]
         for h in hits:
             ftitle = str(h.get('title') or '')
             if not ftitle or ftitle in used_media_ids or ftitle.lower().endswith(('.svg', '.gif', '.pdf', '.tif')):
                 continue
             ir = requests.get(
                 'https://commons.wikimedia.org/w/api.php',
-                params={'action': 'query', 'titles': ftitle, 'prop': 'imageinfo', 'iiprop': 'url|size|mime', 'iiurlwidth': 1600, 'format': 'json'},
+                params={
+                    'action': 'query',
+                    'titles': ftitle,
+                    'prop': 'imageinfo',
+                    'iiprop': 'url|size|mime|extmetadata',
+                    'iiurlwidth': 1600,
+                    'format': 'json',
+                },
                 headers=UA,
                 timeout=12,
             )
@@ -364,26 +574,57 @@ def fetch_wikimedia_image(idx, query, sc):
             for pg in ((ir.json().get('query') or {}).get('pages') or {}).values():
                 ii = (pg.get('imageinfo') or [{}])[0]
                 u = ii.get('thumburl') or ii.get('url') or ''
+                file_page_url = str(ii.get('descriptionurl') or f"https://commons.wikimedia.org/wiki/{ftitle.replace(' ', '_')}")
                 mime = str(ii.get('mime') or '')
                 if not u or not mime.startswith('image/'):
                     continue
+
+                # STRICT LICENSE VERIFICATION BEFORE DOWNLOADING!
+                lic_info = verify_wikimedia_license(ii.get('extmetadata') or {})
+                if not lic_info['license_verified']:
+                    print(f'  Wikimedia skipped (unverified license: {lic_info["reject_reason"]}) -> {ftitle[:50]}', flush=True)
+                    continue
+
                 img_r = requests.get(u, headers=UA, timeout=20)
                 if not (img_r.ok and len(img_r.content) > 15000):
                     continue
                 im = Image.open(io.BytesIO(img_r.content)).convert('RGB')
                 if min(im.size) < 420 or not image_has_detail(im):
                     continue
-                ok, sc_val = verify_external_media_with_ai(im, sc, 'WIKIMEDIA-IMG', ftitle.replace('File:', ''))
+                display_title = lic_info['title'] or ftitle.replace('File:', '')
+                ok, sc_val = verify_external_media_with_ai(im, sc, 'WIKIMEDIA-IMG', display_title)
                 if ok:
                     im_fit = ImageOps.fit(im, (W, H), method=Image.Resampling.LANCZOS)
                     im_fit.save(out_abs, 'JPEG', quality=92)
                     used_media_ids.add(ftitle)
+                    aid = 'wm_' + hashlib.sha1(ftitle.encode('utf-8')).hexdigest()[:14]
+                    used_media_ids.add(aid)
                     source_stats['WIKIMEDIA'] = source_stats.get('WIKIMEDIA', 0) + 1
                     gate2_scores.append(sc_val)
-                    return out_rel
+                    return {
+                        'asset_id': aid,
+                        'file_path': out_rel,
+                        'imageFile': out_rel,
+                        'videoFile': '',
+                        'remote_url': u,
+                        'source_type': 'WIKIMEDIA',
+                        'topic': doc_topic,
+                        'query': clean_q,
+                        'description': str(sc.get('visual_spec') or '')[:220],
+                        'title': display_title[:140],
+                        'file_page_url': file_page_url,
+                        'author': lic_info['author'],
+                        'license_name': lic_info['license_name'],
+                        'license_url': lic_info['license_url'],
+                        'attribution_text': lic_info['attribution_text'],
+                        'license_verified': True,
+                        'reuse_allowed': True,
+                        'width': W,
+                        'height': H,
+                    }
     except Exception as e:
         print(f'Scene {idx+1} Wikimedia warn:', e, flush=True)
-    return ''
+    return None
 
 def fetch_stock_video_clip(idx, query, need_dur, sc):
     """Optional Pixabay/Pexels Stock Video — AI Vision verified before use!"""
@@ -401,7 +642,7 @@ def fetch_stock_video_clip(idx, query, need_dur, sc):
                         continue
                     files = sorted([f for f in (v.get('video_files') or []) if f.get('file_type') == 'video/mp4' and int(f.get('width') or 0) >= (960 if is_long else 540)], key=lambda x: abs(int(x.get('width') or 0) - (1280 if is_long else 720)))
                     if files:
-                        candidates.append((vid, files[0]['link'], 'PEXELS-VID', clean_q))
+                        candidates.append((vid, files[0]['link'], 'PEXELS-VID', clean_q, str(v.get('url') or ''), str((v.get('user') or {}).get('name') or 'Pexels')))
         except Exception as e:
             print(f'Scene {idx+1} Pexels warn:', e, flush=True)
 
@@ -416,11 +657,11 @@ def fetch_stock_video_clip(idx, query, need_dur, sc):
                     vids = h.get('videos') or {}
                     cand = vids.get('medium') or vids.get('large') or vids.get('small') or {}
                     if cand.get('url'):
-                        candidates.append((vid, cand['url'], 'PIXABAY-VID', str(h.get('tags') or clean_q)))
+                        candidates.append((vid, cand['url'], 'PIXABAY-VID', str(h.get('tags') or clean_q), str(h.get('pageURL') or ''), str(h.get('user') or 'Pixabay')))
         except Exception as e:
             print(f'Scene {idx+1} Pixabay warn:', e, flush=True)
 
-    for (vid, dl_url, src_tag, title) in candidates[:2]:
+    for (vid, dl_url, src_tag, title, page_url, author) in candidates[:2]:
         try:
             vr = requests.get(dl_url, timeout=30)
             if not (vr.ok and len(vr.content) > 60000):
@@ -430,10 +671,30 @@ def fetch_stock_video_clip(idx, query, need_dur, sc):
             rel = transcode_and_verify_video(idx, raw_mp4, need_dur, sc, src_tag, title)
             if rel:
                 used_media_ids.add(vid)
-                return rel
+                return {
+                    'asset_id': vid,
+                    'file_path': rel,
+                    'imageFile': '',
+                    'videoFile': rel,
+                    'remote_url': dl_url,
+                    'source_type': src_tag.replace('-VID', ''),
+                    'topic': doc_topic,
+                    'query': clean_q,
+                    'description': title[:200],
+                    'title': title[:140],
+                    'file_page_url': page_url,
+                    'author': author,
+                    'license_name': f'{src_tag.replace("-VID", "")} Free License',
+                    'license_url': page_url,
+                    'attribution_text': f'{title[:80]} via {src_tag.replace("-VID", "")} ({author})',
+                    'license_verified': True,
+                    'reuse_allowed': True,
+                    'width': W,
+                    'height': H,
+                }
         except Exception as e:
             print(f'Scene {idx+1} stock verify warn:', e, flush=True)
-    return ''
+    return None
 
 def gen_ai_image(idx, sc, run_qc=True):
     global gate2_retries
@@ -442,6 +703,7 @@ def gen_ai_image(idx, sc, run_qc=True):
     out_abs = os.path.join('engine/public', out_rel)
     best_score = -1.0
     best_bytes = None
+    best_src = 'CF-FLUX'
     max_tries = 2 if (is_long or not run_qc) else 3
 
     for attempt in range(max_tries):
@@ -449,7 +711,13 @@ def gen_ai_image(idx, sc, run_qc=True):
             r = requests.post(
                 gen_scene_url,
                 headers={'x-cb-token': cb_token},
-                json={'prompt': prompt, 'job_id': job_id, 'aspect': '16:9' if is_long else '9:16', 'format': fmt},
+                json={
+                    'prompt': prompt,
+                    'style_suffix': era_style_suffix,
+                    'job_id': job_id,
+                    'aspect': ASPECT_STR,
+                    'format': fmt,
+                },
                 timeout=55,
             )
             if not (r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000):
@@ -462,15 +730,16 @@ def gen_ai_image(idx, sc, run_qc=True):
             buf = io.BytesIO()
             im.save(buf, 'JPEG', quality=91)
             full_bytes = buf.getvalue()
-            src = r.headers.get('x-img-source', 'CF-FLUX')
-            source_stats[src] = source_stats.get(src, 0) + 1
+            best_src = r.headers.get('x-img-source', 'CF-FLUX')
+            source_stats[best_src] = source_stats.get(best_src, 0) + 1
 
             score = 8.2
             passed = True
             fixed = ''
-            do_qc_here = run_qc and qc_scene_url and ((not is_long) or idx < 3 or (idx % 2 == 0))
+            # Scale-smart Vision QC: on 45-60 shot long-form, QC opening 4 shots + every 3rd AI shot to stay fast & quota-safe
+            do_qc_here = run_qc and qc_scene_url and ((not is_long) or idx < 4 or (idx % 3 == 0))
             if do_qc_here:
-                time.sleep(1.1)
+                time.sleep(0.9)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -478,7 +747,14 @@ def gen_ai_image(idx, sc, run_qc=True):
                 qc = requests.post(
                     qc_scene_url,
                     headers={'x-cb-token': cb_token},
-                    json={'job_id': job_id, 'image_b64': base64.b64encode(tb.getvalue()).decode(), 'mime': 'image/jpeg', 'narration': sc.get('narration', ''), 'visual_spec': prompt},
+                    json={
+                        'job_id': job_id,
+                        'image_b64': base64.b64encode(tb.getvalue()).decode(),
+                        'mime': 'image/jpeg',
+                        'narration': sc.get('narration', ''),
+                        'visual_spec': prompt,
+                        'forbidden_anachronisms': era_forbidden,
+                    },
                     timeout=35,
                 ).json()
                 score = float(qc.get('score', 8.0))
@@ -499,41 +775,102 @@ def gen_ai_image(idx, sc, run_qc=True):
     if best_bytes:
         open(out_abs, 'wb').write(best_bytes)
         gate2_scores.append(best_score if best_score > 0 else 8.0)
-        return out_rel
-    return ''
+        aid = f"ai_{job_id}_{idx}"
+        return {
+            'asset_id': aid,
+            'file_path': out_rel,
+            'imageFile': out_rel,
+            'videoFile': '',
+            'remote_url': '',  # Populated with Release URL in upload step if asset_key is set
+            'source_type': best_src,
+            'topic': doc_topic,
+            'query': str(sc.get('asset_key') or '') or prompt[:60],
+            'description': prompt[:240],
+            'title': str(sc.get('asset_key') or f'scene_{idx+1}'),
+            'file_page_url': '',
+            'author': 'Beyond Known Studio (AI)',
+            'license_name': 'Original AI Asset',
+            'license_url': '',
+            'attribution_text': '',
+            'license_verified': True,
+            'reuse_allowed': bool(sc.get('asset_key')),
+            'asset_key': str(sc.get('asset_key') or ''),
+            'width': W,
+            'height': H,
+        }
+    return None
 
+# =========================================================
+# 4. MAIN SHOT ASSET LOOP (INTRA-JOB REUSE -> CROSS-PROJECT REGISTRY -> FETCH/GEN)
+# =========================================================
+intra_reuses = 0
 for idx, sc in enumerate(scenes):
     st_f, en_f, _, seg_len = scene_timings[idx]
     m_prov = str(sc.get('media_provider') or sc.get('visual_source') or 'ai_image').lower().strip()
     m_query = str(sc.get('media_query') or sc.get('stock_query') or '').strip()
-    vid_rel = ''
-    img_rel = ''
-    print(f'Scene {idx+1}/{len(scenes)} requested provider={m_prov} query="{m_query[:40]}"', flush=True)
+    ak = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('asset_key') or '').lower()).strip('_')
+    rk = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('reuse_asset_key') or '').lower()).strip('_')
+    sig_key = f"{m_prov}:{(m_query or str(sc.get('visual_spec') or '')[:90]).lower().strip()}"
 
-    if m_prov == 'nasa_video':
-        vid_rel = fetch_nasa_video(idx, m_query, seg_len, sc)
-    elif m_prov == 'wikimedia_image':
-        img_rel = fetch_wikimedia_image(idx, m_query, sc)
-    elif m_prov == 'stock_video' and (pexels_key or pixabay_key):
-        vid_rel = fetch_stock_video_clip(idx, m_query or sc.get('visual_spec'), seg_len, sc)
+    chosen = None
 
-    # Automatic exact-match fallback to Cloudflare Flux AI whenever external media was skipped or rejected by Vision AI!
-    if not vid_rel and not img_rel and gen_scene_url:
-        print(f'  -> Generating exact-match Flux AI visual for scene {idx+1}...', flush=True)
-        img_rel = gen_ai_image(idx, sc, run_qc=True)
+    # A) Intra-job explicit reuse via reuse_asset_key OR exact deduplication signature
+    if rk and rk in local_registry_by_key:
+        chosen = local_registry_by_key[rk]
+        intra_reuses += 1
+        source_stats['INTRA-REUSE'] = source_stats.get('INTRA-REUSE', 0) + 1
+        print(f'Scene {idx+1}/{len(scenes)}: Reused local asset_key="{rk}" -> {chosen.get("imageFile") or chosen.get("videoFile")}', flush=True)
+    elif sig_key in local_registry_by_sig and idx > 0:
+        prev_sc = remotion_scenes[-1]
+        cand_dup = local_registry_by_sig[sig_key]
+        # Avoid back-to-back identical frame unless explicitly requested
+        if (cand_dup.get('imageFile') != prev_sc.get('imageFile')) or (cand_dup.get('videoFile') != prev_sc.get('videoFile')):
+            chosen = cand_dup
+            intra_reuses += 1
+            source_stats['INTRA-REUSE'] = source_stats.get('INTRA-REUSE', 0) + 1
+            print(f'Scene {idx+1}/{len(scenes)}: Deduplicated identical visual asset -> {chosen.get("imageFile") or chosen.get("videoFile")}', flush=True)
+
+    # B) Cross-project D1 Asset Registry lookup (only for archival/external or reusable key scenes, max 10 lookups/job)
+    if chosen is None and asset_lookup_url and m_prov in ('wikimedia_image', 'ai_image') and (idx < 25 or bool(ak)):
+        if m_prov == 'wikimedia_image' or (ak and is_long):
+            reg_hit = lookup_cross_project_asset(idx, sc, m_query or ak.replace('_', ' '))
+            if reg_hit:
+                chosen = reg_hit
+                record_job_asset(chosen, asset_key=ak, sig_key=sig_key)
+
+    # C) Fresh fetch from requested media_provider
+    if chosen is None:
+        print(f'Scene {idx+1}/{len(scenes)} provider={m_prov} query="{m_query[:40]}" key="{ak}"', flush=True)
+        if m_prov == 'nasa_video':
+            chosen = fetch_nasa_video(idx, m_query, seg_len, sc)
+        elif m_prov == 'wikimedia_image':
+            chosen = fetch_wikimedia_image(idx, m_query, sc)
+        elif m_prov == 'stock_video' and (pexels_key or pixabay_key):
+            chosen = fetch_stock_video_clip(idx, m_query or sc.get('visual_spec'), seg_len, sc)
+
+        # Automatic exact-match fallback to Cloudflare Flux AI whenever external media was skipped or failed license/relevance checks!
+        if chosen is None and gen_scene_url:
+            print(f'  -> Generating exact-match Flux AI visual for scene {idx+1}...', flush=True)
+            chosen = gen_ai_image(idx, sc, run_qc=True)
+
+        if chosen is not None:
+            record_job_asset(chosen, asset_key=ak, sig_key=sig_key)
 
     remotion_scenes.append({
         **sc,
         'startFrame': st_f,
         'endFrame': en_f,
-        'videoFile': vid_rel,
-        'imageFile': img_rel,
+        'videoFile': (chosen or {}).get('videoFile', ''),
+        'imageFile': (chosen or {}).get('imageFile', ''),
+        'resolvedAssetId': (chosen or {}).get('asset_id', ''),
     })
 
 if remotion_scenes:
     remotion_scenes[-1]['endFrame'] = total_frames
 
-# 4. High-CTR Thumbnail Generation
+# =========================================================
+# 5. HIGH-CTR THUMBNAIL GENERATION (PRESERVED)
+# =========================================================
 thumb_path = 'thumbnail.jpg'
 try:
     th_prompt = str(bp.get('thumbnail_prompt') or (scenes[0].get('visual_spec') if scenes else '') or bp.get('title') or 'mysterious dark ancient monolith dramatic golden lighting').strip()
@@ -543,7 +880,13 @@ try:
         r = requests.post(
             gen_scene_url,
             headers={'x-cb-token': cb_token},
-            json={'prompt': f'{th_prompt}, ultra dramatic high-contrast YouTube documentary thumbnail art, cinematic rim light, strictly zero text', 'job_id': job_id, 'aspect': '16:9' if is_long else '9:16', 'format': fmt},
+            json={
+                'prompt': f'{th_prompt}, ultra dramatic high-contrast YouTube documentary thumbnail art, cinematic rim light, strictly zero text',
+                'style_suffix': era_style_suffix,
+                'job_id': job_id,
+                'aspect': ASPECT_STR,
+                'format': fmt,
+            },
             timeout=55,
         )
         if r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000:
@@ -578,6 +921,9 @@ try:
 except Exception as e:
     print('Thumbnail gen warn:', e, flush=True)
 
+# =========================================================
+# 6. SAVE REMOTION PROPS, AUDIO PLAN, ASSET REGISTRY REPORT & RENDER META
+# =========================================================
 remotion_words = [{'startFrame': int(round(w['start'] * FPS)), 'endFrame': max(int(round(w['start'] * FPS)) + 3, int(round(w['end'] * FPS))), 'text': w['text'], 'sceneIdx': w.get('sceneIdx', 0)} for w in all_words]
 props = {
     'width': W,
@@ -592,6 +938,31 @@ props = {
 }
 json.dump(props, open('engine/public/props.json', 'w', encoding='utf-8'))
 json.dump({'total_sec': total_sec, 'music_path': music_path, 'sfx_events': sfx_events, 'is_long': is_long}, open('audio_plan.json', 'w', encoding='utf-8'))
+
+# Save job asset registry report (used both locally and by upload step to register verified assets in D1!)
+json.dump({
+    'job_id': job_id,
+    'topic': doc_topic,
+    'aspect': ASPECT_STR,
+    'intra_reuses': intra_reuses,
+    'assets': job_registered_assets,
+    'attributions': verified_attributions,
+}, open('asset_registry_report.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+
+# Register already-permanent external assets (Wikimedia/NASA/Stock) into D1 right now (fault-tolerant)
+permanent_assets = [a for a in job_registered_assets if a.get('remote_url') and a.get('license_verified')]
+if asset_register_url and permanent_assets:
+    try:
+        rr = requests.post(
+            asset_register_url,
+            headers={'x-cb-token': cb_token},
+            json={'job_id': job_id, 'aspect': ASPECT_STR, 'assets': permanent_assets[:40]},
+            timeout=20,
+        )
+        print(f'Registered {len(permanent_assets)} permanent external assets in D1 Registry -> HTTP {rr.status_code}', flush=True)
+    except Exception as re_err:
+        print(f'D1 asset register warn (non-fatal): {re_err}', flush=True)
+
 avg_g2 = round(sum(gate2_scores) / len(gate2_scores), 2) if gate2_scores else 9.0
 json.dump({
     'sources': source_stats,
@@ -599,7 +970,10 @@ json.dump({
     'duration_sec': round(total_sec, 1),
     'word_count': len(all_words),
     'scene_count': len(remotion_scenes),
+    'unique_assets': len(job_registered_assets),
+    'intra_reuses': intra_reuses,
     'chapters': chapters_real,
+    'attributions': verified_attributions,
     'gate2_score': avg_g2,
     'gate2_retries': gate2_retries,
     'has_thumbnail': os.path.exists(thumb_path),
@@ -613,5 +987,5 @@ json.dump({
         'pinned_comment': bp.get('pinned_comment', ''),
         'opening_hook': bp.get('opening_hook', ''),
     },
-}, open('render_meta.json', 'w', encoding='utf-8'))
-print(f'Assets v1.2 ready! {W}x{H} {total_sec:.1f}s | {len(remotion_scenes)} scenes | sources={source_stats} | Gate2={avg_g2}', flush=True)
+}, open('render_meta.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+print(f'Assets v1.4 ready! {W}x{H} {total_sec:.1f}s | {len(remotion_scenes)} shots | unique={len(job_registered_assets)} | reuses={intra_reuses} | attribs={len(verified_attributions)} | sources={source_stats}', flush=True)
