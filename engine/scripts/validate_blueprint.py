@@ -253,7 +253,7 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
 
         # Fill missing visual_spec from narration + era
         if not str(sc.get('visual_spec') or '').strip() and nar:
-            sc['visual_spec'] = f'Cinematic 16:9 {era_hint} scene illustrating: {nar[:180]}, realistic lighting, zero text'
+            sc['visual_spec'] = f'Cinematic 16:9 {era_hint} documentary photograph illustrating: {nar[:180]}, realistic naturalistic lighting'
             repairs.append(f'S{pos}: synthesized fallback visual_spec from narration')
 
         # Normalize camera_motion & transition
@@ -350,7 +350,7 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
                         'visual_component': ex.get('visual_component') if ex.get('visual_component') in ALLOWED_VISUAL_COMPONENTS else 'cinematic',
                         'media_provider': ex.get('media_provider') if ex.get('media_provider') in ALLOWED_MEDIA_PROVIDERS else 'ai_image',
                         'media_query': str(ex.get('media_query') or '').strip(),
-                        'visual_spec': str(ex.get('visual_spec') or '').strip() or f'Cinematic {era_hint} documentary scene, zero text',
+                        'visual_spec': str(ex.get('visual_spec') or '').strip() or f'Cinematic {era_hint} documentary photograph, realistic lighting',
                         'asset_key': clean_slug(ex.get('asset_key')),
                         'reuse_asset_key': '',
                         'on_screen_headline': '',

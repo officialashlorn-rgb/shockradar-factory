@@ -121,14 +121,72 @@ def probe_dur(path, fallback=3.0):
     except Exception:
         return fallback
 
+PHONETIC_FIXES = [
+    (r'\b([A-Z][a-z]+)-i\s+', r'\1 eh '),  # Persian/Arabic ezafe (e.g., Hassan-i Sabbah -> Hassan eh Sabbah)
+    (r'\bNizari\b', 'Nee-zah-ree'),
+    (r'\bIsmailis\b', 'Iss-mah-ee-lees'),
+    (r'\bIsmaili\b', 'Iss-mah-ee-lee'),
+    (r'\bAlborz\b', 'Al-borz'),
+    (r'\bAlamut\b', 'Ah-lah-moot'),
+    (r'\bAchaemenids\b', 'Ah-kee-meh-nidz'),
+    (r'\bAchaemenid\b', 'Ah-kee-meh-nid'),
+    (r'\bSasanian\b', 'Sah-sah-nee-un'),
+    (r'\bKhosrow\b', 'Khos-roh'),
+    (r'\bQanat\b', 'Kah-naht'),
+    (r'\bQanats\b', 'Kah-nahts'),
+    (r'\bYakhchal\b', 'Yahk-chahl'),
+    (r'\bSeljuk\b', 'Sell-jook'),
+    (r'\bSeljuks\b', 'Sell-jooks'),
+    (r'\bKhwarazm\b', 'Kwah-rah-zem'),
+    (r'\bAntikythera\b', 'An-tee-kih-theer-ah'),
+    (r'\bDerinkuyu\b', 'Deh-rin-koo-yoo'),
+    (r'\bCarrhae\b', 'Kar-ee'),
+    (r'\bMohenjo-daro\b', 'Mo-hen-jo dah-ro'),
+    (r'\bBCE\b', 'B C E'),
+    (r'\bBC\b', 'B C'),
+    (r'\bAD\b', 'A D'),
+]
+
 def tts_pronounce_clean(text):
     t = ' '.join(str(text or '').replace('\r', ' ').split())
-    t = re.sub(r'\bBCE\b', 'B C E', t)
-    t = re.sub(r'\bBC\b', 'B C', t)
-    t = re.sub(r'\bAD\b', 'A D', t)
     t = re.sub(r'\$(\d+(?:\.\d+)?)M\b', r'\1 million dollars', t)
     t = re.sub(r'\$(\d+(?:\.\d+)?)B\b', r'\1 billion dollars', t)
+    for pat, repl in PHONETIC_FIXES:
+        t = re.sub(pat, repl, t)
     return t
+
+def align_clean_captions(raw_nar, w_rel, seg_dur, is_first_scene=False):
+    """
+    Always renders clean display words from raw_nar (never phonetic TTS spellings like 'Nee-zah-ree'),
+    while locking timing tightly to real Edge-TTS WordBoundary timestamps!
+    """
+    raw_toks = [w.strip() for w in str(raw_nar or '').split() if w.strip()]
+    if not raw_toks:
+        return []
+    shift0 = max(0.0, (w_rel[0][0] - 0.04)) if (is_first_scene and w_rel and w_rel[0][0] > 0.08) else 0.0
+
+    # Exact 1-to-1 match when phonetic expansion didn't change token count
+    if w_rel and len(w_rel) == len(raw_toks):
+        out = []
+        for (ws, we, _), clean_w in zip(w_rel, raw_toks):
+            adj_s = max(0.0, ws - shift0)
+            adj_e = max(adj_s + 0.08, we - shift0)
+            out.append((adj_s, adj_e, clean_w))
+        return out
+
+    # Proportional alignment locked strictly to the actual spoken window [span_start, span_end]
+    span_start = max(0.0, w_rel[0][0] - shift0) if w_rel else 0.0
+    span_end = max(span_start + 0.3, (w_rel[-1][1] - shift0) if w_rel else seg_dur)
+    span_dur = max(0.25, span_end - span_start)
+    weights = [max(2.0, float(len(re.sub(r'[^a-zA-Z0-9]', '', w)))) for w in raw_toks]
+    tot_w = max(1.0, sum(weights))
+    out = []
+    acc = span_start
+    for w, wt in zip(raw_toks, weights):
+        dw = span_dur * (wt / tot_w)
+        out.append((acc, max(acc + 0.08, acc + dw), w))
+        acc += dw
+    return out
 
 async def synth_scene_tts(txt, out_mp3, vname, rate_str):
     try:
@@ -152,7 +210,6 @@ async def synth_scene_tts(txt, out_mp3, vname, rate_str):
 # =========================================================
 # 1. SINGLE CONSISTENT NATURAL NARRATOR & REAL AUDIO TIMING (100% PRESERVED)
 # =========================================================
-rate_str = '+0%' if is_long else '+4%'
 concat_list = []
 all_words = []
 scene_timings = []
@@ -160,17 +217,28 @@ chapters_real = []
 seen_acts = set()
 cursor_sec = 0.0
 used_voice = brand_voice
+n_total_scenes = max(1, len(scenes))
 
 for idx, sc in enumerate(scenes):
     raw_nar = ' '.join(str(sc.get('narration', '')).replace('\r', ' ').split()) or 'Watch closely.'
     spoken_nar = tts_pronounce_clean(raw_nar)
+    # Subtle natural pacing variation on Shorts: brisker hook (+6%), steady build (+4%), deliberate dramatic climax (+0%)!
+    if is_long:
+        scene_rate = '+0%'
+    elif idx == 0:
+        scene_rate = '+6%'
+    elif idx >= max(1, n_total_scenes - 2):
+        scene_rate = '+0%'
+    else:
+        scene_rate = '+4%'
+
     raw_mp3 = f'tts_{idx}.mp3'
     wav_out = f'tts_{idx}.wav'
     w_rel = []
     tts_ok = False
     for cand in list(dict.fromkeys([brand_voice, 'en-US-EmmaMultilingualNeural', 'en-US-AvaMultilingualNeural', 'en-US-AriaNeural', 'en-US-JennyNeural'])):
         try:
-            w_rel = asyncio.run(synth_scene_tts(spoken_nar, raw_mp3, cand, rate_str))
+            w_rel = asyncio.run(synth_scene_tts(spoken_nar, raw_mp3, cand, scene_rate))
             if os.path.exists(raw_mp3) and os.path.getsize(raw_mp3) > 800:
                 tts_ok = True
                 used_voice = cand
@@ -198,32 +266,21 @@ for idx, sc in enumerate(scenes):
         subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-t', f'{target_d:.2f}', '-i', 'anullsrc=r=44100:cl=stereo', wav_out], check=True)
 
     seg_dur = probe_dur(wav_out, target_d)
-    default_pause = 220 if is_long else 110
-    pause_sec = min(0.55, max(0.0, float(sc.get('pause_after_ms') if sc.get('pause_after_ms') is not None else default_pause) / 1000.0))
+    default_pause = 220 if is_long else 55
+    max_pause = 0.55 if is_long else 0.12
+    pause_sec = min(max_pause, max(0.0, float(sc.get('pause_after_ms') if sc.get('pause_after_ms') is not None else default_pause) / 1000.0))
     if not is_long and idx == len(scenes) - 1:
         pause_sec = 0.0
 
     concat_list.append(wav_out)
-    if pause_sec > 0.05:
+    if pause_sec > 0.045:
         sil_wav = f'sil_{idx}.wav'
         subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-t', f'{pause_sec:.3f}', '-i', 'anullsrc=r=44100:cl=stereo', sil_wav], check=True)
         concat_list.append(sil_wav)
 
-    if not w_rel:
-        toks = [w for w in raw_nar.split() if w]
-        weights = [max(2.0, float(len(re.sub(r'[^a-zA-Z0-9]', '', w)))) for w in toks]
-        tot_w = max(1.0, sum(weights))
-        acc_t = 0.0
-        for w, wt in zip(toks, weights):
-            dw = seg_dur * (wt / tot_w)
-            w_rel.append((acc_t, acc_t + dw, w))
-            acc_t += dw
-
-    shift0 = max(0.0, (w_rel[0][0] - 0.04)) if (idx == 0 and w_rel and w_rel[0][0] > 0.08) else 0.0
-    for (ws, we, wt) in w_rel:
-        adj_s = max(0.0, ws - shift0)
-        adj_e = max(adj_s + 0.08, we - shift0)
-        all_words.append({'start': cursor_sec + adj_s, 'end': cursor_sec + adj_e, 'text': wt.strip(), 'sceneIdx': idx})
+    aligned_words = align_clean_captions(raw_nar, w_rel, seg_dur, is_first_scene=(idx == 0))
+    for (adj_s, adj_e, clean_wt) in aligned_words:
+        all_words.append({'start': cursor_sec + adj_s, 'end': cursor_sec + adj_e, 'text': clean_wt, 'sceneIdx': idx})
 
     act_idx = sc.get('act_index')
     if is_long and act_idx and act_idx not in seen_acts:
@@ -732,7 +789,7 @@ def gen_ai_image(idx, sc, run_qc=True):
                 continue
             im = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert('RGB'), (W, H), method=Image.Resampling.LANCZOS)
             if not image_has_detail(im) and attempt < max_tries - 1:
-                prompt = f'Cinematic dark moody editorial scene depicting: {sc.get("narration", "")}, dramatic lighting, rich detail, zero text'
+                prompt = f'Authentic cinematic documentary photograph depicting: {sc.get("narration", "")}, dramatic naturalistic lighting, rich physical detail'
                 gate2_retries += 1
                 continue
             buf = io.BytesIO()
@@ -744,10 +801,11 @@ def gen_ai_image(idx, sc, run_qc=True):
             score = 8.2
             passed = True
             fixed = ''
-            # Scale-smart Vision QC: on 45-60 shot long-form, QC opening 4 shots + every 3rd AI shot to stay fast & quota-safe
-            do_qc_here = run_qc and qc_scene_url and ((not is_long) or idx < 4 or (idx % 3 == 0))
+            # High-coverage Vision QC: ALWAYS QC Shorts, opening 6 shots, ANY reusable asset_key shot, and every 2nd shot on Long-Form!
+            has_reuse_key = bool(str(sc.get('asset_key') or '').strip())
+            do_qc_here = run_qc and qc_scene_url and ((not is_long) or idx < 6 or has_reuse_key or (idx % 2 == 0))
             if do_qc_here:
-                time.sleep(0.9)
+                time.sleep(0.45)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -812,6 +870,9 @@ def gen_ai_image(idx, sc, run_qc=True):
 # 4. MAIN SHOT ASSET LOOP (INTRA-JOB REUSE -> CROSS-PROJECT REGISTRY -> FETCH/GEN)
 # =========================================================
 intra_reuses = 0
+local_asset_use_count = {}
+MAX_REUSES_PER_ASSET = 1  # At most 1 callback reuse per asset (max 2 total appearances in one documentary!)
+
 for idx, sc in enumerate(scenes):
     st_f, en_f, _, seg_len = scene_timings[idx]
     m_prov = str(sc.get('media_provider') or sc.get('visual_source') or 'ai_image').lower().strip()
@@ -822,18 +883,25 @@ for idx, sc in enumerate(scenes):
 
     chosen = None
 
-    # A) Intra-job explicit reuse via reuse_asset_key OR exact deduplication signature
+    # A) Intra-job explicit reuse via reuse_asset_key OR exact deduplication signature (capped at max 1 callback per asset!)
     if rk and rk in local_registry_by_key:
-        chosen = local_registry_by_key[rk]
-        intra_reuses += 1
-        source_stats['INTRA-REUSE'] = source_stats.get('INTRA-REUSE', 0) + 1
-        print(f'Scene {idx+1}/{len(scenes)}: Reused local asset_key="{rk}" -> {chosen.get("imageFile") or chosen.get("videoFile")}', flush=True)
+        cand_r = local_registry_by_key[rk]
+        cid = str(cand_r.get('asset_id') or rk)
+        prev_sc = remotion_scenes[-1] if remotion_scenes else {}
+        is_back_to_back = (cand_r.get('imageFile') and cand_r.get('imageFile') == prev_sc.get('imageFile')) or (cand_r.get('videoFile') and cand_r.get('videoFile') == prev_sc.get('videoFile'))
+        if local_asset_use_count.get(cid, 0) < MAX_REUSES_PER_ASSET and not is_back_to_back:
+            chosen = cand_r
+            local_asset_use_count[cid] = local_asset_use_count.get(cid, 0) + 1
+            intra_reuses += 1
+            source_stats['INTRA-REUSE'] = source_stats.get('INTRA-REUSE', 0) + 1
+            print(f'Scene {idx+1}/{len(scenes)}: Reused local asset_key="{rk}" -> {chosen.get("imageFile") or chosen.get("videoFile")}', flush=True)
     elif sig_key in local_registry_by_sig and idx > 0:
         prev_sc = remotion_scenes[-1]
         cand_dup = local_registry_by_sig[sig_key]
-        # Avoid back-to-back identical frame unless explicitly requested
-        if (cand_dup.get('imageFile') != prev_sc.get('imageFile')) or (cand_dup.get('videoFile') != prev_sc.get('videoFile')):
+        cid = str(cand_dup.get('asset_id') or sig_key)
+        if local_asset_use_count.get(cid, 0) < MAX_REUSES_PER_ASSET and ((cand_dup.get('imageFile') != prev_sc.get('imageFile')) or (cand_dup.get('videoFile') != prev_sc.get('videoFile'))):
             chosen = cand_dup
+            local_asset_use_count[cid] = local_asset_use_count.get(cid, 0) + 1
             intra_reuses += 1
             source_stats['INTRA-REUSE'] = source_stats.get('INTRA-REUSE', 0) + 1
             print(f'Scene {idx+1}/{len(scenes)}: Deduplicated identical visual asset -> {chosen.get("imageFile") or chosen.get("videoFile")}', flush=True)
@@ -889,7 +957,7 @@ try:
             gen_scene_url,
             headers={'x-cb-token': cb_token},
             json={
-                'prompt': f'{th_prompt}, ultra dramatic high-contrast YouTube documentary thumbnail art, cinematic rim light, strictly zero text',
+                'prompt': f'{th_prompt}, authentic high-contrast historical documentary photograph, natural dramatic rim lighting, aged physical realism',
                 'style_suffix': era_style_suffix,
                 'job_id': job_id,
                 'aspect': ASPECT_STR,
@@ -902,30 +970,45 @@ try:
     if th_img is None and remotion_scenes and remotion_scenes[0].get('imageFile'):
         th_img = ImageOps.fit(Image.open(os.path.join('engine/public', remotion_scenes[0]['imageFile'])).convert('RGB'), (th_w, th_h))
     if th_img is not None:
+        # Cinematic bottom + left gradient vignette so typography pops cleanly even on small phone screens
         overlay = Image.new('RGBA', (th_w, th_h), (0, 0, 0, 0))
         odraw = ImageDraw.Draw(overlay)
-        for y in range(int(th_h * 0.45), th_h):
-            alpha = int(215 * ((y - th_h * 0.45) / (th_h * 0.55)))
-            odraw.line([(0, y), (th_w, y)], fill=(5, 7, 12, alpha))
+        for y in range(int(th_h * 0.36), th_h):
+            ratio = max(0.0, (y - th_h * 0.36) / (th_h * 0.64))
+            alpha = int(235 * (ratio ** 1.35))
+            odraw.line([(0, y), (th_w, y)], fill=(6, 8, 14, alpha))
+        for x in range(0, int(th_w * 0.55)):
+            ratio = max(0.0, 1.0 - (x / (th_w * 0.55)))
+            alpha = int(115 * (ratio ** 1.6))
+            odraw.line([(x, 0), (x, th_h)], fill=(6, 8, 14, alpha))
         th_img = Image.alpha_composite(th_img.convert('RGBA'), overlay).convert('RGB')
         draw = ImageDraw.Draw(th_img)
         th_text = str(bp.get('thumbnail_headline') or bp.get('title') or '').upper().strip()
         th_words = th_text.split()[:4]
         line1 = ' '.join(th_words[:2])
         line2 = ' '.join(th_words[2:4])
+        lines_to_draw = [ln for ln in (line1, line2) if ln]
+        max_w = int(th_w * 0.82)
+        fsize = 114 if is_long else 96
+        font_path = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
         try:
-            fnt = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 108 if is_long else 92)
+            fnt = ImageFont.truetype(font_path, fsize)
+            while fsize > 62 and any(draw.textbbox((0, 0), ln, font=fnt, stroke_width=6)[2] > max_w for ln in lines_to_draw):
+                fsize -= 6
+                fnt = ImageFont.truetype(font_path, fsize)
         except Exception:
             fnt = ImageFont.load_default()
-        y_base = th_h - (270 if line2 else 170)
-        for li, line_txt in enumerate([line1, line2]):
-            if not line_txt:
-                continue
-            y_pos = y_base + li * 116
-            col = (245, 184, 46) if li == 1 else (248, 250, 252)
-            draw.text((68 + 5, y_pos + 5), line_txt, font=fnt, fill=(0, 0, 0))
-            draw.text((68, y_pos), line_txt, font=fnt, fill=col)
-        th_img.save(thumb_path, 'JPEG', quality=93)
+        line_h = int(fsize * 1.14)
+        total_h = line_h * len(lines_to_draw)
+        y_base = th_h - total_h - (58 if is_long else 180)
+        # Vertical golden editorial accent bar on the left of the headline block
+        draw.rounded_rectangle([(54, y_base + 6), (68, y_base + total_h - 6)], radius=6, fill=(245, 184, 46))
+        for li, line_txt in enumerate(lines_to_draw):
+            y_pos = y_base + li * line_h
+            col = (245, 184, 46) if (li == 1 or len(lines_to_draw) == 1) else (250, 251, 253)
+            draw.text((90 + 6, y_pos + 7), line_txt, font=fnt, fill=(0, 0, 0))
+            draw.text((90, y_pos), line_txt, font=fnt, fill=col, stroke_width=6, stroke_fill=(8, 10, 16))
+        th_img.save(thumb_path, 'JPEG', quality=94)
 except Exception as e:
     print('Thumbnail gen warn:', e, flush=True)
 
