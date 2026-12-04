@@ -128,6 +128,14 @@ def validate_blueprint(bp, fmt='short'):
             fixable.append(f'Scene #{pos}: meaningless quote_card with <4 words')
         if vc == 'stat_callout' and not str(sc.get('stat_value') or '').strip():
             fixable.append(f'Scene #{pos}: stat_callout missing stat_value')
+        if idx == 0 and is_long and vc == 'chapter_card':
+            fixable.append('Scene #1: 00:00 opening hook must be cinematic (not chapter_card)')
+        # Verify numeric stat_value is grounded in spoken narration (catches hallucinated '100%' / '3 Elements' badges!)
+        sv_chk = str(sc.get('stat_value') or '').strip()
+        if sv_chk and vc in ('stat_callout', 'cinematic') and isinstance(nar, str):
+            sv_nums = re.findall(r'\d+(?:\.\d+)?', sv_chk)
+            if sv_nums and not any(num in nar for num in sv_nums):
+                fixable.append(f'Scene #{pos}: stat_value={sv_chk!r} not grounded in narration')
 
         if mp == 'nasa_video' and isinstance(nar, str) and not is_nasa_safe(nar, mquery):
             fixable.append(f'Scene #{pos}: media_provider="nasa_video" mismatched with non-space narration/query')
@@ -283,6 +291,23 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
         if sc.get('visual_component') == 'stat_callout' and not str(sc.get('stat_value') or '').strip():
             sc['visual_component'] = 'cinematic'
             repairs.append(f'S{pos}: downgraded empty stat_callout to cinematic')
+        # Never allow chapter_card at 00:00 (Scene #1)
+        if idx == 0 and is_long and sc.get('visual_component') == 'chapter_card':
+            sc['visual_component'] = 'cinematic'
+            sc['chapter_label'] = ''
+            sc['chapter_title'] = ''
+            sc['on_screen_headline'] = ''
+            repairs.append('S1: converted 00:00 chapter_card to pure cinematic hook')
+        # Strip ungrounded numeric stat_value badges (e.g., '100%' or '3 Elements' not in narration)
+        sv_cur = str(sc.get('stat_value') or '').strip()
+        if sv_cur and sc.get('visual_component') in ('stat_callout', 'cinematic') and nar:
+            sv_nums = re.findall(r'\d+(?:\.\d+)?', sv_cur)
+            if sv_nums and not any(num in nar for num in sv_nums):
+                sc['stat_value'] = ''
+                if sc.get('visual_component') == 'stat_callout':
+                    sc['visual_component'] = 'cinematic'
+                    sc['on_screen_headline'] = ''
+                repairs.append(f'S{pos}: stripped ungrounded stat_value={sv_cur!r}')
 
         # Fill missing visual_spec from narration + era
         if not str(sc.get('visual_spec') or '').strip() and nar:
@@ -361,6 +386,18 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
             for idx_r, sc_r in enumerate(scenes):
                 sc_r['scene_index'] = idx_r + 1
             repairs.append(f'Merged {merged_count} mid-phrase narration fragments into complete sentences')
+
+        # Keep long-form cinematic shots clean: cap top-left cinematic headlines to at most 4 per documentary
+        cin_heads = 0
+        stripped_heads = 0
+        for sc_h in scenes:
+            if sc_h.get('visual_component') == 'cinematic' and str(sc_h.get('on_screen_headline') or '').strip():
+                cin_heads += 1
+                if cin_heads > 4:
+                    sc_h['on_screen_headline'] = ''
+                    stripped_heads += 1
+        if stripped_heads > 0:
+            repairs.append(f'Cleaned {stripped_heads} excess top-left cinematic overlays')
 
         # Ensure every Act >= 2 starts with its opening chapter_card
         seen_a = set()

@@ -32,7 +32,11 @@ def make_valid_long_v2_blueprint(n_shots=50):
         nar = (
             'In orbit above Earth, the thin upper atmosphere reflects sunlight back into space during a severe volcanic veil.'
             if i == 48
-            else f'In the sixth century, documented historical sources and physical evidence revealed dramatic shifts in shot {i+1} across the Northern Hemisphere, reshaping communities and empires.'
+            else (
+                'Summer temperatures plunged by -2.5°C across the Northern Hemisphere, triggering widespread crop failures and famine.'
+                if i == 20
+                else f'In the sixth century, documented historical sources and physical evidence revealed dramatic shifts in shot {i+1} across the Northern Hemisphere, reshaping communities and empires.'
+            )
         )
         scenes.append({
             'scene_index': i + 1,
@@ -236,7 +240,23 @@ def run_all_tests():
     }
     r10 = validate_blueprint(bp_10, 'short')
     assert r10['ok'], f'Test 10 failed: {r10}'
-    print("[PASS 10/10] 10-cut Fast Short + Met Museum provider validation PASSED!")
+    print("[PASS 10/11] 10-cut Fast Short + Met Museum provider validation PASSED!")
+
+    # Test 11: Catch & Auto-Repair 00:00 CHAPTER 1 card + hallucinated '100%' stat_value
+    bp_clean = make_valid_long_v2_blueprint(24)
+    bp_clean['scenes'][0]['visual_component'] = 'chapter_card'
+    bp_clean['scenes'][0]['chapter_label'] = 'CHAPTER 1'
+    bp_clean['scenes'][3]['visual_component'] = 'stat_callout'
+    bp_clean['scenes'][3]['stat_value'] = '100%'
+    bp_clean['scenes'][3]['on_screen_headline'] = 'Sunlit Ecosystems'
+    r11_pre = validate_blueprint(bp_clean, 'long')
+    assert not r11_pre['ok'], 'Test 11 should detect 00:00 chapter_card and ungrounded 100%'
+    bp_clean_fixed, _ = auto_repair_once(bp_clean, 'long')
+    r11_post = validate_blueprint(bp_clean_fixed, 'long')
+    assert r11_post['ok'], f'Test 11 repair failed: {r11_post}'
+    assert bp_clean_fixed['scenes'][0]['visual_component'] == 'cinematic'
+    assert bp_clean_fixed['scenes'][3]['stat_value'] == ''
+    print("[PASS 11/11] 00:00 hook protection + ungrounded stat_value stripping PASSED!")
 
 if __name__ == '__main__':
     run_all_tests()

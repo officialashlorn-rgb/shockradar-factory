@@ -36,6 +36,22 @@ def run_qc(video_path='output.mp4'):
     bhits = re.findall(r'black_duration:([0-9.]+)', bd.stderr or '')
     info['black_segments'] = len(bhits)
 
+    # Verify props.json visual coverage so a blank/dark-blue render can NEVER pass QC
+    if os.path.exists('engine/public/props.json'):
+        try:
+            prp = json.load(open('engine/public/props.json', encoding='utf-8'))
+            sc_list = prp.get('scenes') or []
+            vis_ok = sum(1 for s in sc_list if (s.get('imageFile') and os.path.exists(os.path.join('engine/public', s['imageFile']))) or (s.get('videoFile') and os.path.exists(os.path.join('engine/public', s['videoFile']))))
+            info['visual_coverage'] = f'{vis_ok}/{len(sc_list)}'
+            if sc_list and (vis_ok / len(sc_list)) < 0.85:
+                issues.append(f'VISUAL_COVERAGE_LOW: only {vis_ok}/{len(sc_list)} scenes have visuals')
+        except Exception:
+            pass
+
+    info['has_thumbnail'] = os.path.exists('thumbnail.jpg') and os.path.getsize('thumbnail.jpg') > 5000
+    if not info['has_thumbnail']:
+        issues.append('thumbnail.jpg missing or corrupt')
+
     return {'pass': len(issues) == 0, 'issues': issues, 'info': info}
 
 rep = run_qc('output.mp4')
@@ -43,3 +59,4 @@ json.dump(rep, open('qc_report.json', 'w', encoding='utf-8'))
 print('Technical QC:', rep)
 if not rep['pass']:
     raise RuntimeError('TECH_QC_FAILED: ' + '; '.join(rep['issues']))
+open('pipeline_ok.flag', 'w').write('OK\n')

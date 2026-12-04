@@ -446,8 +446,8 @@ sys_seg = (
     '1. ZERO MID-PHRASE SLICING: EVERY shot narration MUST consist of 1 to 2 COMPLETE sentences ending in proper punctuation (. ! ?). STRICTLY FORBIDDEN to split one sentence into 5-word stuttering fragments!\n'
     '2. FAITHFUL TO SAVED SCRIPT: Preserve the Act script words faithfully in exact sequence — DO NOT rewrite, repeat, or pad!\n'
     '3. MEANINGFUL VISUAL SHIFTS: Aim for ~18 to 34 words per shot (~7-12s), changing shot whenever the concept, location, or dramatic beat shifts.\n'
-    '4. CHAPTER CARDS: The FIRST shot of Act 2, Act 3, Act 4 (etc.) MUST have visual_component="chapter_card" with chapter_label="CHAPTER N" and chapter_title/on_screen_headline set to the short chapter headline.\n'
-    '5. QUOTE & STAT DISCIPLINE: ONLY use stat_callout for a REAL verified number actually spoken in THAT shot (NEVER invent percentages!). ONLY use quote_card for a real primary quote >= 6 words with real attribution in stat_value (NEVER a 2-word label!).\n'
+    '4. CHAPTER CARDS: Act 1 Shot 1 (00:00) MUST ALWAYS be visual_component="cinematic" (NEVER chapter_card at 00:00!). ONLY the FIRST shot of Act 2, Act 3, Act 4 (etc.) MUST have visual_component="chapter_card" with chapter_label="CHAPTER N" and chapter_title/on_screen_headline set to the short chapter headline.\n'
+    '5. CLEAN CINEMATIC FRAME (ZERO POWERPOINT CLUTTER): On routine "cinematic" shots, leave on_screen_headline="" and stat_value="" EMPTY! Only add a brief 2-4 word place/year tag on at most 1 establishing shot per Act. ONLY use stat_callout for a REAL verified number EXPLICITLY SPOKEN in THAT exact shot narration (NEVER invent "100%" or counts!). ONLY use quote_card for a real quote >= 6 words with real attribution.\n'
     '6. PERIOD & SCALE ACCURACY: Every visual_spec MUST explicitly state the exact period, authentic clothing/materials, and accurate physical scale/count (e.g., if narration says two monks, show TWO robed monks; if tiny eggs, show tiny millimeter-scale specks!).\n'
     + MEDIA_ROUTING_RULES
 )
@@ -483,8 +483,12 @@ for a_idx, asc in enumerate(acts_scripts):
     seg_res = call_ai(sys_seg, prompt_seg, ACT_SEGMENT_SCHEMA, 0.55, 6144)
     act_shots = seg_res.get('scenes') or []
 
-    # Deterministic safety guarantee: Act 2..N ALWAYS starts with its Chapter Card!
-    if act_num >= 2 and act_shots:
+    # Deterministic safety guarantee: Act 1 Shot 1 (00:00) is NEVER a chapter card; Act 2..N ALWAYS start with Chapter Card!
+    if act_num == 1 and act_shots:
+        act_shots[0]['visual_component'] = 'cinematic'
+        act_shots[0]['chapter_label'] = ''
+        act_shots[0]['chapter_title'] = ''
+    elif act_num >= 2 and act_shots:
         act_shots[0]['visual_component'] = 'chapter_card'
         act_shots[0]['chapter_label'] = f'CHAPTER {act_num}'
         act_shots[0]['chapter_title'] = ch_head[:44]

@@ -867,8 +867,13 @@ def fetch_stock_video_clip(idx, query, need_dur, sc):
             print(f'Scene {idx+1} stock verify warn:', e, flush=True)
     return None
 
+cf_neurons_exhausted = False
+cf_quota_error_msg = ''
+
 def gen_ai_image(idx, sc, run_qc=True):
-    global gate2_retries
+    global gate2_retries, cf_neurons_exhausted, cf_quota_error_msg
+    if cf_neurons_exhausted:
+        return None
     prompt = str(sc.get('visual_spec') or sc.get('narration') or '').strip()
     out_rel = f'scenes/scene_{idx}.jpg'
     out_abs = os.path.join('engine/public', out_rel)
@@ -891,7 +896,13 @@ def gen_ai_image(idx, sc, run_qc=True):
                 },
                 timeout=55,
             )
+            if r.status_code == 429 or ('4006' in r.text) or ('CF_NEURONS_EXHAUSTED' in r.text):
+                cf_neurons_exhausted = True
+                cf_quota_error_msg = r.text[:260]
+                print(f'CRITICAL: Cloudflare AI 10,000 daily neurons exhausted on scene {idx+1}! Activating circuit breaker.', flush=True)
+                return None
             if not (r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000):
+                print(f'Scene {idx+1} Flux non-image response HTTP {r.status_code}: {r.text[:140]}', flush=True)
                 continue
             im = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert('RGB'), (W, H), method=Image.Resampling.LANCZOS)
             if not image_has_detail(im) and attempt < max_tries - 1:
@@ -1036,9 +1047,17 @@ for idx, sc in enumerate(scenes):
             chosen = fetch_stock_video_clip(idx, m_query or sc.get('visual_spec'), seg_len, sc)
 
         # Automatic exact-match fallback to Cloudflare Flux AI whenever external media was skipped or failed license/relevance checks!
-        if chosen is None and gen_scene_url:
+        if chosen is None and gen_scene_url and not cf_neurons_exhausted:
             print(f'  -> Generating exact-match Flux AI visual for scene {idx+1}...', flush=True)
             chosen = gen_ai_image(idx, sc, run_qc=True)
+
+        # Zero-Neuron Backup: if CF neurons ran out mid-job, try verified real media (Wikimedia -> Met -> Stock) before giving up!
+        if chosen is None and cf_neurons_exhausted:
+            alt_q = m_query or ' '.join(re.findall(r'[a-zA-Z0-9]+', str(sc.get('visual_spec') or doc_topic))[:4])
+            if alt_q:
+                chosen = fetch_wikimedia_image(idx, alt_q, sc) or fetch_met_museum_image(idx, alt_q, sc)
+                if chosen is None and (pexels_key or pixabay_key):
+                    chosen = fetch_stock_video_clip(idx, alt_q, seg_len, sc)
 
         if chosen is not None:
             record_job_asset(chosen, asset_key=ak, sig_key=sig_key)
@@ -1056,19 +1075,51 @@ if remotion_scenes:
     remotion_scenes[-1]['endFrame'] = total_frames
 
 # =========================================================
-# 5. HIGH-CTR THUMBNAIL GENERATION (PRESERVED)
+# 4b. HARD VISUAL COVERAGE GATE (ZERO BLANK/DARK-BLUE VIDEOS EVER!)
+# =========================================================
+def scene_has_valid_file(rsc):
+    for k in ('videoFile', 'imageFile'):
+        rel = str(rsc.get(k) or '').strip()
+        if rel:
+            fp = os.path.join('engine/public', rel)
+            if os.path.exists(fp) and os.path.getsize(fp) > 5000:
+                return True
+    return False
+
+valid_visual_scenes = [rsc for rsc in remotion_scenes if scene_has_valid_file(rsc)]
+coverage_ratio = (len(valid_visual_scenes) / max(1, len(remotion_scenes)))
+print(f'Visual Coverage Check: {len(valid_visual_scenes)}/{len(remotion_scenes)} scenes ({coverage_ratio*100:.1f}%) | cf_exhausted={cf_neurons_exhausted}', flush=True)
+
+if coverage_ratio < 0.80 or len(valid_visual_scenes) == 0:
+    if cf_neurons_exhausted:
+        raise RuntimeError(f'CF_NEURONS_EXHAUSTED: Cloudflare 10,000 daily neurons depleted (visual coverage only {len(valid_visual_scenes)}/{len(remotion_scenes)} = {coverage_ratio*100:.0f}%). Aborted before Remotion render to prevent blank video! Detail: {cf_quota_error_msg}')
+    raise RuntimeError(f'VISUAL_COVERAGE_LOW: Only {len(valid_visual_scenes)}/{len(remotion_scenes)} ({coverage_ratio*100:.0f}%) scenes got valid visuals (minimum 80% required). Aborted before render!')
+
+# Fill any remaining 1-2 sparse missing shots by borrowing a non-adjacent verified visual so 100% of frames have real art!
+for i_fill, rsc in enumerate(remotion_scenes):
+    if scene_has_valid_file(rsc):
+        continue
+    prev_f = remotion_scenes[i_fill - 1].get('imageFile') if i_fill > 0 else ''
+    donor = next((d for d in valid_visual_scenes if d.get('imageFile') and d.get('imageFile') != prev_f), valid_visual_scenes[0])
+    rsc['imageFile'] = donor.get('imageFile', '')
+    rsc['videoFile'] = donor.get('videoFile', '')
+    print(f'Scene {i_fill+1}: borrowed verified fallback visual to guarantee 100% coverage.', flush=True)
+
+# =========================================================
+# 5. HIGH-CTR THUMBNAIL GENERATION (4-TIER GUARANTEED — NEVER MISSING!)
 # =========================================================
 thumb_path = 'thumbnail.jpg'
 try:
     th_prompt = str(bp.get('thumbnail_prompt') or (scenes[0].get('visual_spec') if scenes else '') or bp.get('title') or 'mysterious dark ancient monolith dramatic golden lighting').strip()
     th_w, th_h = (1280, 720) if is_long else (1080, 1920)
     th_img = None
-    if gen_scene_url:
+    # Tier 1: Dedicated Flux AI Thumbnail (if neurons available)
+    if gen_scene_url and not cf_neurons_exhausted:
         r = requests.post(
             gen_scene_url,
             headers={'x-cb-token': cb_token},
             json={
-                'prompt': f'{th_prompt}, authentic high-contrast historical documentary photograph, natural dramatic rim lighting, aged physical realism',
+                'prompt': f'{th_prompt}, authentic high-contrast documentary photograph, natural dramatic rim lighting, physical realism',
                 'style_suffix': era_style_suffix,
                 'job_id': job_id,
                 'aspect': ASPECT_STR,
@@ -1078,8 +1129,26 @@ try:
         )
         if r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000:
             th_img = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert('RGB'), (th_w, th_h), method=Image.Resampling.LANCZOS)
-    if th_img is None and remotion_scenes and remotion_scenes[0].get('imageFile'):
-        th_img = ImageOps.fit(Image.open(os.path.join('engine/public', remotion_scenes[0]['imageFile'])).convert('RGB'), (th_w, th_h))
+    # Tier 2: Best available verified imageFile from ANY scene (preferring Scene 1)
+    if th_img is None:
+        for rsc in remotion_scenes:
+            im_rel = str(rsc.get('imageFile') or '').strip()
+            if im_rel and os.path.exists(os.path.join('engine/public', im_rel)):
+                th_img = ImageOps.fit(Image.open(os.path.join('engine/public', im_rel)).convert('RGB'), (th_w, th_h), method=Image.Resampling.LANCZOS)
+                break
+    # Tier 3: Extract crisp frame from first verified videoFile via FFmpeg
+    if th_img is None:
+        for rsc in remotion_scenes:
+            v_rel = str(rsc.get('videoFile') or '').strip()
+            if v_rel and os.path.exists(os.path.join('engine/public', v_rel)):
+                v_jpg = 'thumb_from_vid.jpg'
+                subprocess.run(['ffmpeg', '-y', '-ss', '1.0', '-i', os.path.join('engine/public', v_rel), '-vframes', '1', '-q:v', '2', v_jpg], capture_output=True)
+                if os.path.exists(v_jpg) and os.path.getsize(v_jpg) > 5000:
+                    th_img = ImageOps.fit(Image.open(v_jpg).convert('RGB'), (th_w, th_h), method=Image.Resampling.LANCZOS)
+                    break
+    # Tier 4: Dark cinematic fallback canvas so thumbnail.jpg is 100% ALWAYS generated!
+    if th_img is None:
+        th_img = Image.new('RGB', (th_w, th_h), (10, 14, 24))
     if th_img is not None:
         # Two separate subtle alpha-composited gradients (bottom + gentle left) — ZERO vertical seam and preserves focal subject brightness!
         ov_bot = Image.new('RGBA', (th_w, th_h), (0, 0, 0, 0))
