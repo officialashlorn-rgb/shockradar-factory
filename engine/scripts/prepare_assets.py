@@ -147,10 +147,29 @@ PHONETIC_FIXES = [
     (r'\bAD\b', 'A D'),
 ]
 
+ROMAN_ORDINALS = {
+    'I': 'the First', 'II': 'the Second', 'III': 'the Third', 'IV': 'the Fourth', 'V': 'the Fifth',
+    'VI': 'the Sixth', 'VII': 'the Seventh', 'VIII': 'the Eighth', 'IX': 'the Ninth', 'X': 'the Tenth',
+    'XI': 'the Eleventh', 'XII': 'the Twelfth', 'XIII': 'the Thirteenth', 'XIV': 'the Fourteenth',
+    'XV': 'the Fifteenth', 'XVI': 'the Sixteenth',
+}
+ROMAN_NON_RULER = {
+    'Act', 'Chapter', 'Part', 'World', 'War', 'Phase', 'Stage', 'Section', 'Book', 'Volume', 'Century',
+    'The', 'And', 'But', 'For', 'When', 'While', 'Where', 'In', 'Of', 'To', 'On', 'At', 'By', 'From', 'With',
+}
+
+def _replace_roman_ruler(m):
+    name, num = m.group(1), m.group(2)
+    if name in ROMAN_NON_RULER or num not in ROMAN_ORDINALS:
+        return m.group(0)
+    return f'{name} {ROMAN_ORDINALS[num]}'
+
 def tts_pronounce_clean(text):
     t = ' '.join(str(text or '').replace('\r', ' ').split())
     t = re.sub(r'\$(\d+(?:\.\d+)?)M\b', r'\1 million dollars', t)
     t = re.sub(r'\$(\d+(?:\.\d+)?)B\b', r'\1 billion dollars', t)
+    # Convert royal/emperor Roman numerals (e.g., "Justinian I" -> "Justinian the First", "Philip IV" -> "Philip the Fourth")
+    t = re.sub(r'\b([A-Z][a-z]{2,})\s+(XVI|XV|XIV|XIII|XII|XI|IX|VIII|VII|VI|IV|III|II|X|V|I)\b', _replace_roman_ruler, t)
     for pat, repl in PHONETIC_FIXES:
         t = re.sub(pat, repl, t)
     return t
@@ -380,7 +399,7 @@ def record_job_asset(asset_entry, asset_key='', sig_key=''):
         local_registry_by_key[asset_key] = asset_entry
     if sig_key:
         local_registry_by_sig[sig_key] = asset_entry
-    if asset_entry.get('source_type') in ('WIKIMEDIA', 'NASA') and asset_entry.get('license_verified'):
+    if asset_entry.get('source_type') in ('WIKIMEDIA', 'NASA', 'MET_MUSEUM') and asset_entry.get('license_verified'):
         u_key = asset_entry.get('file_page_url') or asset_entry.get('remote_url') or asset_entry.get('title')
         if u_key and u_key not in seen_attrib_urls:
             seen_attrib_urls.add(u_key)
@@ -419,7 +438,9 @@ def verify_external_media_with_ai(pil_img, sc, provider_name, source_title):
                 'mode': 'external_relevance',
                 'media_provider': provider_name,
                 'source_title': source_title,
-                'forbidden_anachronisms': era_forbidden,
+                'historical_period': str(sc.get('historical_period') or era_bible.get('period_label') or ''),
+                'visual_context': str(sc.get('visual_context') or era_bible.get('visual_context') or ''),
+                'forbidden_anachronisms': str(sc.get('forbidden_elements') or era_forbidden),
                 'image_b64': base64.b64encode(tb.getvalue()).decode(),
                 'mime': 'image/jpeg',
                 'narration': sc.get('narration', ''),
@@ -691,6 +712,91 @@ def fetch_wikimedia_image(idx, query, sc):
         print(f'Scene {idx+1} Wikimedia warn:', e, flush=True)
     return None
 
+def verify_met_museum_object(obj):
+    """Strictly verifies The Met Museum Open Access CC0 Public Domain metadata."""
+    if not isinstance(obj, dict) or obj.get('isPublicDomain') is not True:
+        return {'license_verified': False, 'reject_reason': 'not_public_domain'}
+    img_url = str(obj.get('primaryImageSmall') or obj.get('primaryImage') or '').strip()
+    if not img_url.startswith('http'):
+        return {'license_verified': False, 'reject_reason': 'missing_image_url'}
+    title = str(obj.get('title') or 'Archival Artifact').strip()[:140]
+    author = str(obj.get('artistDisplayName') or obj.get('culture') or obj.get('department') or 'The Metropolitan Museum of Art').strip()[:120]
+    page_url = str(obj.get('objectURL') or 'https://www.metmuseum.org/art/collection').strip()
+    return {
+        'license_verified': True,
+        'image_url': img_url,
+        'title': title,
+        'author': author,
+        'file_page_url': page_url,
+        'license_name': 'CC0 Public Domain (The Met)',
+        'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/',
+        'attribution_text': f'"{title[:80]}" — {author[:60]} (CC0, The Met)',
+    }
+
+def fetch_met_museum_image(idx, query, sc):
+    """100% FREE Keyless Met Museum Open Access API (CC0 Public Domain artifacts/art + AI Vision QC!)."""
+    clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:4])
+    if not clean_q:
+        return None
+    out_rel = f'scenes/scene_{idx}.jpg'
+    out_abs = os.path.join('engine/public', out_rel)
+    try:
+        r = requests.get(
+            'https://collectionapi.metmuseum.org/public/collection/v1/search',
+            params={'hasImages': 'true', 'isPublicDomain': 'true', 'q': clean_q},
+            headers=UA,
+            timeout=12,
+        )
+        if not r.ok:
+            return None
+        oids = (r.json().get('objectIDs') or [])[:6]
+        for oid in oids:
+            aid = f'met_{oid}'
+            if aid in used_media_ids:
+                continue
+            orr = requests.get(f'https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}', headers=UA, timeout=10)
+            if not orr.ok:
+                continue
+            meta = verify_met_museum_object(orr.json())
+            if not meta.get('license_verified'):
+                continue
+            ir = requests.get(meta['image_url'], headers=UA, timeout=18)
+            if not (ir.ok and len(ir.content) > 14000):
+                continue
+            im = Image.open(io.BytesIO(ir.content)).convert('RGB')
+            if min(im.size) < 420 or not image_has_detail(im):
+                continue
+            ok, sc_val = verify_external_media_with_ai(im, sc, 'MET-MUSEUM', meta['title'])
+            if ok:
+                ImageOps.fit(im, (W, H), method=Image.Resampling.LANCZOS).save(out_abs, 'JPEG', quality=92)
+                used_media_ids.add(aid)
+                source_stats['MET_MUSEUM'] = source_stats.get('MET_MUSEUM', 0) + 1
+                gate2_scores.append(sc_val)
+                return {
+                    'asset_id': aid,
+                    'file_path': out_rel,
+                    'imageFile': out_rel,
+                    'videoFile': '',
+                    'remote_url': meta['image_url'],
+                    'source_type': 'MET_MUSEUM',
+                    'topic': doc_topic,
+                    'query': clean_q,
+                    'description': str(sc.get('visual_spec') or '')[:220],
+                    'title': meta['title'],
+                    'file_page_url': meta['file_page_url'],
+                    'author': meta['author'],
+                    'license_name': meta['license_name'],
+                    'license_url': meta['license_url'],
+                    'attribution_text': meta['attribution_text'],
+                    'license_verified': True,
+                    'reuse_allowed': True,
+                    'width': W,
+                    'height': H,
+                }
+    except Exception as e:
+        print(f'Scene {idx+1} Met Museum warn:', e, flush=True)
+    return None
+
 def fetch_stock_video_clip(idx, query, need_dur, sc):
     """Optional Pixabay/Pexels Stock Video — AI Vision verified before use!"""
     orient = 'landscape' if is_long else 'portrait'
@@ -801,11 +907,10 @@ def gen_ai_image(idx, sc, run_qc=True):
             score = 8.2
             passed = True
             fixed = ''
-            # High-coverage Vision QC: ALWAYS QC Shorts, opening 6 shots, ANY reusable asset_key shot, and every 2nd shot on Long-Form!
-            has_reuse_key = bool(str(sc.get('asset_key') or '').strip())
-            do_qc_here = run_qc and qc_scene_url and ((not is_long) or idx < 6 or has_reuse_key or (idx % 2 == 0))
+            # 100% Vision QC on ALL AI shots (content-driven documentaries are ~24-38 shots so every frame gets strict historical/anachronism QC!)
+            do_qc_here = run_qc and bool(qc_scene_url)
             if do_qc_here:
-                time.sleep(0.45)
+                time.sleep(0.35)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -819,7 +924,9 @@ def gen_ai_image(idx, sc, run_qc=True):
                         'mime': 'image/jpeg',
                         'narration': sc.get('narration', ''),
                         'visual_spec': prompt,
-                        'forbidden_anachronisms': era_forbidden,
+                        'historical_period': str(sc.get('historical_period') or era_bible.get('period_label') or ''),
+                        'visual_context': str(sc.get('visual_context') or era_bible.get('visual_context') or ''),
+                        'forbidden_anachronisms': str(sc.get('forbidden_elements') or era_forbidden),
                     },
                     timeout=35,
                 ).json()
@@ -919,6 +1026,10 @@ for idx, sc in enumerate(scenes):
         print(f'Scene {idx+1}/{len(scenes)} provider={m_prov} query="{m_query[:40]}" key="{ak}"', flush=True)
         if m_prov == 'nasa_video':
             chosen = fetch_nasa_video(idx, m_query, seg_len, sc)
+        elif m_prov == 'met_museum_image':
+            chosen = fetch_met_museum_image(idx, m_query, sc)
+            if chosen is None:
+                chosen = fetch_wikimedia_image(idx, m_query, sc)
         elif m_prov == 'wikimedia_image':
             chosen = fetch_wikimedia_image(idx, m_query, sc)
         elif m_prov == 'stock_video' and (pexels_key or pixabay_key):
@@ -970,18 +1081,21 @@ try:
     if th_img is None and remotion_scenes and remotion_scenes[0].get('imageFile'):
         th_img = ImageOps.fit(Image.open(os.path.join('engine/public', remotion_scenes[0]['imageFile'])).convert('RGB'), (th_w, th_h))
     if th_img is not None:
-        # Cinematic bottom + left gradient vignette so typography pops cleanly even on small phone screens
-        overlay = Image.new('RGBA', (th_w, th_h), (0, 0, 0, 0))
-        odraw = ImageDraw.Draw(overlay)
-        for y in range(int(th_h * 0.36), th_h):
-            ratio = max(0.0, (y - th_h * 0.36) / (th_h * 0.64))
-            alpha = int(235 * (ratio ** 1.35))
-            odraw.line([(0, y), (th_w, y)], fill=(6, 8, 14, alpha))
-        for x in range(0, int(th_w * 0.55)):
-            ratio = max(0.0, 1.0 - (x / (th_w * 0.55)))
-            alpha = int(115 * (ratio ** 1.6))
-            odraw.line([(x, 0), (x, th_h)], fill=(6, 8, 14, alpha))
-        th_img = Image.alpha_composite(th_img.convert('RGBA'), overlay).convert('RGB')
+        # Two separate subtle alpha-composited gradients (bottom + gentle left) — ZERO vertical seam and preserves focal subject brightness!
+        ov_bot = Image.new('RGBA', (th_w, th_h), (0, 0, 0, 0))
+        dbot = ImageDraw.Draw(ov_bot)
+        for y in range(int(th_h * 0.44), th_h):
+            ratio = max(0.0, (y - th_h * 0.44) / (th_h * 0.56))
+            alpha = int(210 * (ratio ** 1.55))
+            dbot.line([(0, y), (th_w, y)], fill=(6, 8, 14, alpha))
+        th_rgba = Image.alpha_composite(th_img.convert('RGBA'), ov_bot)
+        ov_left = Image.new('RGBA', (th_w, th_h), (0, 0, 0, 0))
+        dleft = ImageDraw.Draw(ov_left)
+        for x in range(0, int(th_w * 0.42)):
+            ratio = max(0.0, 1.0 - (x / (th_w * 0.42)))
+            alpha = int(75 * (ratio ** 1.9))
+            dleft.line([(x, 0), (x, th_h)], fill=(6, 8, 14, alpha))
+        th_img = Image.alpha_composite(th_rgba, ov_left).convert('RGB')
         draw = ImageDraw.Draw(th_img)
         th_text = str(bp.get('thumbnail_headline') or bp.get('title') or '').upper().strip()
         th_words = th_text.split()[:4]

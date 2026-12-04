@@ -1,7 +1,7 @@
 import os, sys, re, json, base64, requests
 
 ALLOWED_VISUAL_COMPONENTS = {'cinematic', 'chapter_card', 'stat_callout', 'quote_card'}
-ALLOWED_MEDIA_PROVIDERS = {'ai_image', 'wikimedia_image', 'nasa_video', 'stock_video'}
+ALLOWED_MEDIA_PROVIDERS = {'ai_image', 'wikimedia_image', 'met_museum_image', 'nasa_video', 'stock_video'}
 ALLOWED_CAMERA_MOTIONS = {'push_in', 'pull_out', 'pan_left', 'pan_right', 'pan_up', 'snap_zoom'}
 ALLOWED_TRANSITIONS = {'fade', 'cut', 'whip_pan', 'slide_up', 'zoom_punch'}
 
@@ -113,8 +113,21 @@ def validate_blueprint(bp, fmt='short'):
         if not vspec:
             fixable.append(f'Scene #{pos}: empty "visual_spec" (required as guaranteed fallback)')
 
-        if mp in ('wikimedia_image', 'nasa_video', 'stock_video') and not mquery:
+        if mp in ('wikimedia_image', 'met_museum_image', 'nasa_video', 'stock_video') and not mquery:
             fixable.append(f'Scene #{pos}: media_provider={mp!r} requires non-empty "media_query"')
+
+        # 5b. Anti-Fragmentation & Quote/Stat sanity checks (blocks Llama mid-phrase stuttering & 2-word quote cards!)
+        if is_long and isinstance(nar, str) and nar.strip():
+            n_w = len(nar.strip().split())
+            nar_end_clean = nar.strip().rstrip('"\' ')
+            if idx < len(scenes) - 1 and not nar_end_clean.endswith(('.', '!', '?')):
+                fixable.append(f'Scene #{pos}: mid-phrase narration fragment without terminal punctuation ({n_w}w)')
+            elif n_w < 7 and vc not in ('chapter_card', 'quote_card'):
+                fixable.append(f'Scene #{pos}: narration too short/fragmented ({n_w} words)')
+        if vc == 'quote_card' and len(str(sc.get('on_screen_headline') or '').strip().split()) < 4:
+            fixable.append(f'Scene #{pos}: meaningless quote_card with <4 words')
+        if vc == 'stat_callout' and not str(sc.get('stat_value') or '').strip():
+            fixable.append(f'Scene #{pos}: stat_callout missing stat_value')
 
         if mp == 'nasa_video' and isinstance(nar, str) and not is_nasa_safe(nar, mquery):
             fixable.append(f'Scene #{pos}: media_provider="nasa_video" mismatched with non-space narration/query')
@@ -142,12 +155,23 @@ def validate_blueprint(bp, fmt='short'):
     n_scenes = len(scenes)
     if is_long:
         if schema_ver == '2.0':
-            if n_scenes < 40 or n_scenes > 68:
-                errors.append(f'Long-form v2.0 shot count {n_scenes} out of valid range (40..68, target 45..60)')
-            if total_words < 950 or total_words > 1950:
-                warnings.append(f'Long-form v2.0 word count {total_words} outside ideal 1200..1500 target')
-                if total_words < 750:
-                    errors.append(f'Long-form v2.0 word count {total_words} is critically low (<750 words)')
+            # Content-driven runtime: accept tight 4.5-7 min documentaries (16..68 shots, >=450w) with ZERO forced padding!
+            if n_scenes < 16 or n_scenes > 68:
+                errors.append(f'Long-form v2.0 shot count {n_scenes} out of valid range (16..68)')
+            if total_words < 450:
+                errors.append(f'Long-form v2.0 word count {total_words} is critically low (<450 words)')
+            elif total_words > 1950:
+                warnings.append(f'Long-form v2.0 word count {total_words} is very long (>1950 words)')
+            # Verify every Act >= 2 actually starts with a chapter_card (fixes missing CHAPTER 4 bug!)
+            seen_act_starts = set()
+            for idx_c, sc_c in enumerate(scenes):
+                if not isinstance(sc_c, dict):
+                    continue
+                ai_c = sc_c.get('act_index')
+                if isinstance(ai_c, int) and ai_c >= 2 and ai_c not in seen_act_starts:
+                    seen_act_starts.add(ai_c)
+                    if sc_c.get('visual_component') != 'chapter_card':
+                        fixable.append(f'Scene #{idx_c+1}: Act {ai_c} missing opening chapter_card')
         else:
             if n_scenes < 10:
                 errors.append(f'Legacy long-form blueprint too short: {n_scenes} scenes')
@@ -247,9 +271,18 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
             repairs.append(f'S{pos}: downgraded domain-mismatched nasa_video to ai_image')
 
         # External media missing query -> downgrade to ai_image
-        if mp in ('wikimedia_image', 'nasa_video', 'stock_video') and not mq:
+        if mp in ('wikimedia_image', 'met_museum_image', 'nasa_video', 'stock_video') and not mq:
             sc['media_provider'] = 'ai_image'
             repairs.append(f'S{pos}: external provider missing media_query -> switched to ai_image')
+
+        # Downgrade meaningless quote_card / empty stat_callout cleanly
+        if sc.get('visual_component') == 'quote_card' and len(str(sc.get('on_screen_headline') or '').strip().split()) < 4:
+            sc['visual_component'] = 'cinematic'
+            sc['on_screen_headline'] = ''
+            repairs.append(f'S{pos}: downgraded <4-word quote_card to cinematic')
+        if sc.get('visual_component') == 'stat_callout' and not str(sc.get('stat_value') or '').strip():
+            sc['visual_component'] = 'cinematic'
+            repairs.append(f'S{pos}: downgraded empty stat_callout to cinematic')
 
         # Fill missing visual_spec from narration + era
         if not str(sc.get('visual_spec') or '').strip() and nar:
@@ -290,9 +323,60 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
             seen_keys.add(ak)
         prev_eff = rk or ak
 
-    # Optional AI single-shot repair ONLY if v2.0 long-form came up slightly short on scenes (e.g. 34-39 shots)
-    if is_long and str(bp.get('schema_version') or '') == '2.0' and 28 <= len(scenes) < 40 and ai_json_url and cb_token and job_id:
-        needed = 46 - len(scenes)
+    # Auto-merge broken mid-phrase narration fragments in Long-Form (eliminates stuttering cuts!)
+    if is_long and len(scenes) >= 2:
+        merged = []
+        i_m = 0
+        merged_count = 0
+        while i_m < len(scenes):
+            cur = scenes[i_m]
+            if not isinstance(cur, dict):
+                i_m += 1
+                continue
+            nar_c = str(cur.get('narration') or '').strip()
+            # Merge with next shot in the same Act if broken mid-phrase OR <7 words (and next isn't a chapter_card)
+            while (
+                i_m + 1 < len(scenes)
+                and isinstance(scenes[i_m + 1], dict)
+                and scenes[i_m + 1].get('visual_component') != 'chapter_card'
+                and scenes[i_m + 1].get('act_index') == cur.get('act_index')
+                and len(nar_c.split()) >= 2
+                and (
+                    (not nar_c.rstrip('"\' ').endswith(('.', '!', '?')))
+                    or (len(nar_c.split()) < 7 and cur.get('visual_component') not in ('chapter_card', 'quote_card'))
+                )
+            ):
+                nxt = scenes[i_m + 1]
+                nar_n = str(nxt.get('narration') or '').strip()
+                nar_c = f'{nar_c} {nar_n}'.strip()
+                cur['narration'] = nar_c
+                i_m += 1
+                merged_count += 1
+            if nar_c and not nar_c.rstrip('"\' ').endswith(('.', '!', '?')):
+                cur['narration'] = nar_c + '.'
+            merged.append(cur)
+            i_m += 1
+        if merged_count > 0:
+            scenes[:] = merged
+            for idx_r, sc_r in enumerate(scenes):
+                sc_r['scene_index'] = idx_r + 1
+            repairs.append(f'Merged {merged_count} mid-phrase narration fragments into complete sentences')
+
+        # Ensure every Act >= 2 starts with its opening chapter_card
+        seen_a = set()
+        for idx_c, sc_c in enumerate(scenes):
+            ai_c = sc_c.get('act_index')
+            if isinstance(ai_c, int) and ai_c >= 2 and ai_c not in seen_a:
+                seen_a.add(ai_c)
+                if sc_c.get('visual_component') != 'chapter_card':
+                    sc_c['visual_component'] = 'chapter_card'
+                    sc_c['chapter_label'] = f'CHAPTER {ai_c}'
+                    sc_c['on_screen_headline'] = str(sc_c.get('chapter_title') or sc_c.get('act_name') or f'Chapter {ai_c}')[:44]
+                    repairs.append(f'S{idx_c+1}: restored missing CHAPTER {ai_c} card')
+
+    # Optional AI single-shot repair ONLY if v2.0 long-form came up critically short (<16 shots)
+    if is_long and str(bp.get('schema_version') or '') == '2.0' and 8 <= len(scenes) < 16 and ai_json_url and cb_token and job_id:
+        needed = 20 - len(scenes)
         try:
             repair_schema = {
                 'type': 'OBJECT',

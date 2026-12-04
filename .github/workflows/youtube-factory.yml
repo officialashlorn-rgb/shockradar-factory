@@ -1,4 +1,4 @@
-name: Beyond Known YouTube Studio Factory v1.4
+name: Beyond Known YouTube Studio Factory v1.4.6
 on:
   workflow_dispatch:
     inputs:
@@ -84,7 +84,7 @@ jobs:
           valrep = json.load(open('validation_report.json')) if os.path.exists('validation_report.json') else {}
           if valrep:
               rmeta['validation'] = {'pass': valrep.get('pass'), 'repaired': valrep.get('repaired'), 'stats': valrep.get('stats')}
-          video_url, asset_api_url, thumb_url, registry_url, err = '', '', '', '', ''
+          video_url, asset_api_url, thumb_url, registry_url, script_url, err = '', '', '', '', '', ''
 
           if not os.path.exists('output.mp4'):
               step_name = open('last_step.txt').read().strip() if os.path.exists('last_step.txt') else 'STEP: install/init'
@@ -110,6 +110,10 @@ jobs:
                       with open('thumbnail.jpg', 'rb') as tf:
                           a2 = requests.post(base_up + '?name=thumbnail.jpg', headers={**h, 'Content-Type': 'image/jpeg'}, data=tf.read()).json()
                       thumb_url = a2.get('browser_download_url', '')
+                  if os.path.exists('master_script.txt'):
+                      with open('master_script.txt', 'rb') as sf:
+                          a_sc = requests.post(base_up + '?name=master_script.txt', headers={**h, 'Content-Type': 'text/plain; charset=utf-8'}, data=sf.read()).json()
+                      script_url = a_sc.get('browser_download_url', '')
                   if os.path.exists('asset_registry_report.json'):
                       rep_data = json.load(open('asset_registry_report.json', encoding='utf-8'))
                       # Upload up to 10 key reusable AI scene images to GitHub Release so they have permanent URLs for cross-project D1 reuse
@@ -146,6 +150,7 @@ jobs:
               'video_url': video_url,
               'asset_api_url': asset_api_url,
               'thumb_url': thumb_url,
+              'script_url': script_url,
               'registry_url': registry_url,
               'render_meta': rmeta,
               'qc_report': qcrep,

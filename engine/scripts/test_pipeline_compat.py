@@ -4,15 +4,15 @@ import os, sys, json, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from validate_blueprint import validate_blueprint, auto_repair_once
 
-def load_wikimedia_verifier():
-    """Load verify_wikimedia_license cleanly without running prepare_assets.py top-level pipeline."""
+def load_prepare_helpers():
+    """Load pure helper functions from prepare_assets.py without running the pipeline."""
     prep_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prepare_assets.py')
     src = open(prep_path, encoding='utf-8').read()
-    start = src.index('def strip_html(')
-    end = src.index('def is_nasa_domain_safe(')
     ns = {'re': re, 'html_unescape': __import__('html').unescape}
-    exec(src[start:end], ns)
-    return ns['verify_wikimedia_license']
+    exec(src[src.index('def strip_html('):src.index('def is_nasa_domain_safe(')], ns)
+    exec(src[src.index('PHONETIC_FIXES = ['):src.index('async def synth_scene_tts(')], ns)
+    exec(src[src.index('def verify_met_museum_object('):src.index('def fetch_met_museum_image(')], ns)
+    return ns
 
 def make_valid_long_v2_blueprint(n_shots=50):
     scenes = []
@@ -82,7 +82,10 @@ def run_all_tests():
     assert r1['ok'], f'Test 1 failed: {r1}'
     assert 45 <= r1['stats']['scene_count'] <= 60
     assert 1150 <= r1['stats']['total_words'] <= 1550
-    print(f"[PASS 1/7] Valid v2.0 Long-Form (50 shots, {r1['stats']['total_words']} words, ~{r1['stats']['estimated_duration_sec']}s)")
+    bp_tight = make_valid_long_v2_blueprint(26)
+    r1b = validate_blueprint(bp_tight, 'long')
+    assert r1b['ok'], f'Test 1b (content-driven 26-shot ~5m doc) failed: {r1b}'
+    print(f"[PASS 1/10] Content-driven Long-Form (26-shot ~{r1b['stats']['estimated_duration_sec']}s & 50-shot ~{r1['stats']['estimated_duration_sec']}s)")
 
     # Test 2: Backward compatibility with Legacy v1.3 Long-Form Blueprint (18 scenes, no schema_version, legacy visual_source)
     legacy_scenes = []
@@ -102,7 +105,7 @@ def run_all_tests():
     bp_legacy = {'title': 'Legacy Documentary', 'tags': ['history'], 'hashtags': ['#History'], 'scenes': legacy_scenes}
     r2 = validate_blueprint(bp_legacy, 'long')
     assert r2['ok'], f'Test 2 failed: {r2}'
-    print("[PASS 2/7] Legacy v1.3 Long-Form Blueprint backward-compatible")
+    print("[PASS 2/10] Legacy v1.3 Long-Form Blueprint backward-compatible")
 
     # Test 3: Backward compatibility with Standalone Short (9:16, 6 scenes)
     bp_short = {
@@ -127,7 +130,7 @@ def run_all_tests():
     }
     r3 = validate_blueprint(bp_short, 'short')
     assert r3['ok'], f'Test 3 failed: {r3}'
-    print("[PASS 3/7] Standalone Short 9:16 Blueprint 100% preserved")
+    print("[PASS 3/10] Standalone Short 9:16 Blueprint 100% preserved")
 
     # Test 4: Auto-Repair (1 Pass) fixes fixable issues cleanly and passes re-validation
     bp_fix = make_valid_long_v2_blueprint(48)
@@ -147,7 +150,7 @@ def run_all_tests():
     assert r4_after['ok'], f'Test 4 repair failed: {r4_after}'
     assert bp_repaired['scenes'][2]['media_provider'] == 'ai_image'
     assert bp_repaired['scenes'][4]['pause_after_ms'] >= 0
-    print(f"[PASS 4/7] Auto-repair fixed {len(actions)} issues in 1 pass & passed re-validation")
+    print(f"[PASS 4/10] Auto-repair fixed {len(actions)} issues in 1 pass & passed re-validation")
 
     # Test 5: Fatal unfixable Blueprint HARD-STOPS (never silently passes!)
     bp_fatal = make_valid_long_v2_blueprint(46)
@@ -156,10 +159,14 @@ def run_all_tests():
     bp_fatal_rep, _ = auto_repair_once(bp_fatal, 'long')
     r5 = validate_blueprint(bp_fatal_rep, 'long')
     assert not r5['ok'] and len(r5['errors']) >= 2, f'Test 5 should have failed hard: {r5}'
-    print(f"[PASS 5/7] Fatal broken Blueprint hard-stopped cleanly ({len(r5['errors'])} fatal errors caught)")
+    print(f"[PASS 5/10] Fatal broken Blueprint hard-stopped cleanly ({len(r5['errors'])} fatal errors caught)")
 
-    # Test 6: Wikimedia Strict License Verifier
-    verify_lic = load_wikimedia_verifier()
+    # Test 6: Wikimedia & Met Museum CC0 Strict License Verifiers
+    helpers = load_prepare_helpers()
+    verify_lic = helpers['verify_wikimedia_license']
+    verify_met = helpers['verify_met_museum_object']
+    assert verify_met({'isPublicDomain': True, 'primaryImageSmall': 'https://images.metmuseum.org/a.jpg', 'title': 'Silk Fragment', 'culture': 'Byzantine'})['license_verified'] is True
+    assert verify_met({'isPublicDomain': False, 'primaryImageSmall': 'https://images.metmuseum.org/b.jpg'})['license_verified'] is False
     assert verify_lic({'LicenseShortName': {'value': 'CC BY-SA 4.0'}, 'Artist': {'value': '<a href="#">John Doe</a>'}, 'ObjectName': {'value': 'Theodosian Walls'}} )['license_verified'] is True
     assert verify_lic({'LicenseShortName': {'value': 'Public domain'}, 'Artist': {'value': 'Unknown'}, 'ObjectName': {'value': 'Syriac Folio'}})['license_verified'] is True
     assert verify_lic({'LicenseShortName': {'value': 'CC0'}, 'Artist': {'value': 'Museum'}})['license_verified'] is True
@@ -167,14 +174,69 @@ def run_all_tests():
     assert verify_lic({'LicenseShortName': {'value': 'CC BY-ND 3.0'}, 'Artist': {'value': 'Someone'}})['license_verified'] is False
     assert verify_lic({'LicenseShortName': {'value': 'Copyrighted'}, 'Artist': {'value': 'Corp'}})['license_verified'] is False
     assert verify_lic({})['license_verified'] is False
-    print("[PASS 6/7] Wikimedia license & attribution verifier strictly blocks NC/ND/Copyrighted/Unknown")
+    print("[PASS 6/10] Wikimedia license & attribution verifier strictly blocks NC/ND/Copyrighted/Unknown")
 
     # Test 7: Verify downstream Remotion/render_and_mix props compatibility contract
     required_remotion_scene_fields = {'narration', 'visual_component', 'camera_motion', 'transition', 'on_screen_headline', 'stat_value'}
     for sc in bp_long['scenes']:
         missing = required_remotion_scene_fields - set(sc.keys())
         assert not missing, f'Missing Remotion fields: {missing}'
-    print("[PASS 7/7] End-to-end Blueprint -> prepare_assets -> Remotion contract verified!")
+    print("[PASS 7/10] End-to-end Blueprint -> prepare_assets -> Remotion contract verified!")
+
+    # Test 8: Anti-Fragmentation Auto-Merge + Missing CHAPTER Card Restoration + Bad Quote Card Downgrade
+    bp_frag = make_valid_long_v2_blueprint(24)
+    bp_frag['scenes'][1]['narration'] = 'Forensic evidence reveals'          # mid-phrase fragment!
+    bp_frag['scenes'][2]['narration'] = 'a hidden ancient network.'          # continuation!
+    bp_frag['scenes'][6]['visual_component'] = 'cinematic'                   # dropped CHAPTER 2 card!
+    bp_frag['scenes'][8]['visual_component'] = 'quote_card'
+    bp_frag['scenes'][8]['on_screen_headline'] = 'Imperial Decree'           # meaningless 2-word quote card!
+    r8_pre = validate_blueprint(bp_frag, 'long')
+    assert not r8_pre['ok'] and len(r8_pre['fixable_errors']) >= 3
+    bp_frag_fixed, f_acts = auto_repair_once(bp_frag, 'long')
+    r8_post = validate_blueprint(bp_frag_fixed, 'long')
+    assert r8_post['ok'], f'Test 8 anti-fragmentation repair failed: {r8_post}'
+    assert 'Forensic evidence reveals a hidden ancient network.' in bp_frag_fixed['scenes'][1]['narration']
+    assert any(s.get('act_index') == 2 and s.get('visual_component') == 'chapter_card' for s in bp_frag_fixed['scenes'])
+    print(f"[PASS 8/10] Anti-fragmentation merge + missing CHAPTER restore + bad quote downgrade PASSED ({len(f_acts)} repairs)")
+
+    # Test 9: Roman Numeral & Persian/Historical TTS Pronunciation + Clean Caption Display
+    tts_clean = helpers['tts_pronounce_clean']
+    align_cap = helpers['align_clean_captions']
+    raw_s = 'Emperor Justinian I and King Khosrow I never expected Hassan-i Sabbah.'
+    spoken_s = tts_clean(raw_s)
+    assert 'Justinian the First' in spoken_s and 'Khos-roh the First' in spoken_s and 'Hassan eh Sabbah' in spoken_s
+    fake_w = [(i * 0.22, i * 0.22 + 0.18, tok) for i, tok in enumerate(spoken_s.split())]
+    aligned_s = ' '.join(x[2] for x in align_cap(raw_s, fake_w, 4.0, False))
+    assert aligned_s == raw_s, f'Caption corrupted: {aligned_s}'
+    print("[PASS 9/10] Roman numeral & historical pronunciation with pristine caption display PASSED")
+
+    # Test 10: 10-Cut Fast Short Blueprint passes cleanly
+    bp_10 = {
+        'schema_version': '2.0',
+        'title': 'How One Dagger Stopped an Entire Army',
+        'tags': ['history', 'shorts'],
+        'hashtags': ['#Shorts', '#BeyondKnownFact'],
+        'scenes': [
+            {
+                'scene_index': i + 1,
+                'narration': f'Fast visual cut number {i+1} pushes the story forward with clear stakes.',
+                'visual_component': 'cinematic',
+                'media_provider': 'met_museum_image' if i == 2 else 'ai_image',
+                'media_query': 'Persian dagger' if i == 2 else '',
+                'visual_spec': f'Authentic historical photography beat {i+1}',
+                'on_screen_headline': 'Persia · 1090 AD' if i == 0 else '',
+                'stat_value': '',
+                'camera_motion': 'push_in',
+                'transition': 'fade',
+                'sfx_cue': 'whoosh' if i == 0 else 'silence',
+                'pause_after_ms': 50 if i < 9 else 0,
+            }
+            for i in range(10)
+        ],
+    }
+    r10 = validate_blueprint(bp_10, 'short')
+    assert r10['ok'], f'Test 10 failed: {r10}'
+    print("[PASS 10/10] 10-cut Fast Short + Met Museum provider validation PASSED!")
 
 if __name__ == '__main__':
     run_all_tests()

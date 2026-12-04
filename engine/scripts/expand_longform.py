@@ -9,11 +9,16 @@ job_id = os.environ['JOB_ID']
 learning_mem = payload.get('learning_memory', '')
 idea = payload.get('idea') or {}
 custom_topic = str(payload.get('custom_topic') or '').strip()
+custom_mode = str(payload.get('custom_mode') or 'idea').strip()  # 'idea' | 'polish_story'
+raw_story = str(payload.get('raw_story') or '').strip()
+series_ctx = payload.get('series_context') if isinstance(payload.get('series_context'), dict) else None
 
-# Backward compatibility: if a complete pre-built blueprint is explicitly provided, pass it straight to validation
+# Backward compatibility: if a complete pre-built blueprint is explicitly provided, pass straight to validation
 provided_bp = payload.get('blueprint')
 if isinstance(provided_bp, dict) and isinstance(provided_bp.get('scenes'), list) and len(provided_bp['scenes']) >= (4 if not is_long else 10):
     json.dump(provided_bp, open('expanded_blueprint.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    full_txt = "\n\n".join(str(s.get('narration', '')).strip() for s in provided_bp['scenes'] if str(s.get('narration', '')).strip())
+    open('master_script.txt', 'w', encoding='utf-8').write(f"# {provided_bp.get('title', 'Beyond Known')}\n\n{full_txt}\n")
     print(f'Using provided blueprint directly: {len(provided_bp["scenes"])} scenes (format={fmt})', flush=True)
     raise SystemExit(0)
 
@@ -29,10 +34,10 @@ def call_ai(system_txt, prompt_txt, schema, temp=0.72, max_tokens=6144):
                     'system': system_txt,
                     'prompt': prompt_txt,
                     'schema': schema,
-                    'temperature': temp if retry == 0 else max(0.32, temp - 0.2),
+                    'temperature': temp if retry == 0 else max(0.30, temp - 0.18),
                     'max_tokens': max_tokens,
                 },
-                timeout=75,
+                timeout=90,
             )
             if r.ok:
                 j = r.json()
@@ -48,28 +53,53 @@ def call_ai(system_txt, prompt_txt, schema, temp=0.72, max_tokens=6144):
     raise RuntimeError(f'AI script step failed: {last_err}')
 
 MEDIA_ROUTING_RULES = """STRICT INTELLIGENT MEDIA ROUTING (CHOOSE media_provider WISELY PER SHOT!):
-- "nasa_video": ONLY for real outer space, planets, Earth from orbit, asteroids, solar flares, moon, rockets, black holes, or upper atmosphere! STRICTLY FORBIDDEN for dinosaurs, medieval history, ancient empires, humans, castles, Vikings, Rome, Persia, or ground-level earth history!
-- "wikimedia_image": For authentic real-world historical ruins, archaeological sites, ancient coins/artifacts, museum objects, historical manuscripts, real scientific photos (tree rings, ice cores, glaciers, micrographs, calderas), or famous landmarks. Use a precise 2-4 word encyclopedic search term in media_query (e.g., "Theodosian Walls Constantinople", "Khosrow I drachm coin", "Colle Gnifetti glacier", "tree rings cross section").
-- "stock_video": For atmospheric real-world B-roll video (e.g., "dark stormy ocean", "misty mountain ridge", "burning embers", "snowy pine forest").
-- "ai_image": For period-accurate historical reconstructions, human scenes, cities, battles, interiors, or dramatic storytelling moments requiring exact framing.
-CRITICAL FLUX PROMPT RULE FOR visual_spec: Describe ONLY pure physical scenes, people, landscapes, architecture, or objects in naturalistic lighting. NEVER ask AI to draw maps with place names, written inscriptions, documents with letters, charts, or signs (use wikimedia_image for real maps/manuscripts instead!). NEVER write the words "zero text", "no text", or "no letters" inside visual_spec (image models misread those words and print "0 TEXT" on screen!)."""
+- "nasa_video": ONLY for real outer space, planets, Earth from orbit, asteroids, solar flares, moon, rockets, black holes, or upper atmosphere! STRICTLY FORBIDDEN for ground-level history, ecosystems, humans, animals, castles, or cities!
+- "met_museum_image": For genuine historical artifacts, textiles, coins, armor, scrolls, pottery, paintings, or ancient art from The Metropolitan Museum of Art (CC0 Public Domain). Use a clean 2-4 word museum query in media_query (e.g., "Byzantine gold solidus", "Chinese silk textile", "Persian ceramic bowl").
+- "wikimedia_image": For real-world landmarks, landscapes, satellite/scientific photography, historical manuscripts, maps, or museum sites. Use a precise 2-4 word encyclopedic search term in media_query.
+- "stock_video": For atmospheric real-world B-roll video (e.g., "rainforest mist aerial", "desert dust storm", "ocean waves night").
+- "ai_image": For period-accurate reconstructions, human storytelling scenes, scientific visualizations, or dramatic close-ups requiring exact framing.
+CRITICAL FLUX PROMPT RULE FOR visual_spec: Describe ONLY pure physical scenes, people, landscapes, architecture, or objects in naturalistic lighting matching the exact period and subject. NEVER ask AI to draw maps with place names, written signs, modern cameras/tools, or text. NEVER write the words "zero text", "no text", or "no letters" inside visual_spec (Flux misreads those words and prints "0 TEXT" on screen!)."""
+
+THUMBNAIL_RULES = """THUMBNAIL QUALITY RULES:
+- Communicate ONE central curiosity gap that complements the title (NEVER repeat the title verbatim).
+- thumbnail_headline: STRICTLY 2 to 4 natural, punchy English words (e.g., "THE SILK HEIST", "DESERT FEEDS JUNGLE" — NEVER stiff/clunky AI phrasing!).
+- thumbnail_prompt: ONE unmistakable visual focal point readable on a tiny phone screen, strong contrast, authentic physical textures and natural dramatic lighting (NO neon sci-fi glow, NO generic clutter, never claim an uncertain reconstruction is a verified artifact, NEVER write "no text" or "zero text")."""
 
 # =========================================================
-# PATH A: STANDALONE VIRAL SHORT (9:16, 28-40s, 6 SCENES) — 100% PRESERVED
+# PATH A: STANDALONE VIRAL SHORT (9:16) — SCRIPT-FIRST & SAVE-FIRST -> 9-10 FAST CUTS!
 # =========================================================
 if not is_long:
-    SHORT_SCHEMA = {
+    SHORT_MASTER_SCHEMA = {
         'type': 'OBJECT',
         'properties': {
+            'hook_candidates': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
+            'selected_hook': {'type': 'STRING'},
+            'hook_visual_00s': {'type': 'STRING'},
+            'master_narration': {'type': 'STRING'},
+            'historical_period': {'type': 'STRING'},
+            'visual_context': {'type': 'STRING'},
+            'forbidden_elements': {'type': 'STRING'},
+            'scene1_context_tag': {'type': 'STRING'},
             'title': {'type': 'STRING'},
             'alt_titles': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
             'thumbnail_headline': {'type': 'STRING'},
             'thumbnail_prompt': {'type': 'STRING'},
-            'opening_hook': {'type': 'STRING'},
             'description_intro': {'type': 'STRING'},
             'tags': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
             'hashtags': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
             'pinned_comment': {'type': 'STRING'},
+        },
+        'required': [
+            'hook_candidates', 'selected_hook', 'hook_visual_00s', 'master_narration',
+            'historical_period', 'visual_context', 'forbidden_elements', 'scene1_context_tag',
+            'title', 'alt_titles', 'thumbnail_headline', 'thumbnail_prompt',
+            'description_intro', 'tags', 'hashtags', 'pinned_comment'
+        ],
+    }
+
+    SHORT_SEG_SCHEMA = {
+        'type': 'OBJECT',
+        'properties': {
             'scenes': {
                 'type': 'ARRAY',
                 'items': {
@@ -95,165 +125,202 @@ if not is_long:
                 },
             },
         },
-        'required': ['title', 'alt_titles', 'thumbnail_headline', 'thumbnail_prompt', 'opening_hook', 'description_intro', 'tags', 'hashtags', 'pinned_comment', 'scenes'],
+        'required': ['scenes'],
     }
 
-    sys_short = (
-        'You are a master YouTube Shorts viral storyteller for "Beyond Known Fact" (style: fast-paced, credible, high-retention historical & Earth-science micro-documentary).\n'
-        'STRICT VIRAL STORYTELLING & PACING RULES:\n'
-        '- 100% STANDALONE (ZERO "Part 1", ZERO "Watch full video", ZERO "Subscribe for part 2").\n'
-        '- FAST VISUAL PACING: Write EXACTLY 10 tight visual beats (scenes), 7 to 11 spoken words per scene, 75 to 96 spoken words TOTAL (~32-38 seconds = crisp ~3.3s per visual cut so viewers NEVER swipe away from static images!).\n'
-        '- SCENE 1 = BELIEF-REVERSAL HOOK: Immediately flip what the viewer assumes to be true in the VERY FIRST sentence AND explicitly name the concrete recognizable subject (exact sea, fortress, empire, creature, or event)!\n'
-        '- NATURAL CLAUSE BOUNDARIES: Each scene narration MUST be a complete short sentence or clean natural clause boundary. NEVER break mid-noun-phrase.\n'
-        '- COMPLETE, SATISFYING PAYOFF ENDING (NO BROKEN CUT-OFF LOOPS!): Scenes 9 and 10 MUST genuinely answer the hook with the real historical/scientific resolution and end on a punchy, COMPLETE closing sentence ending with a period. STRICTLY FORBIDDEN to end on a dangling cut-off phrase like "because of", "which is why", or any unfinished preposition!\n'
-        '- PERFECT SPELLING & LITERAL VISUAL MATCH: Double-check exact spelling of all proper names and places (e.g., "Alborz", "Nizari Ismailis", "Hassan-i Sabbah", "Antikythera"). Match visual_spec LITERALLY to every concrete noun & setting spoken in THAT exact scene (if narration says "guards outside a military tent at night", show a dimly lit war camp with tents and guards at night — NEVER an empty castle hallway!).\n'
-        '- NO GENERIC TOP BANNERS: NEVER put redundant hype labels like "Master Tactician", "Total Victory", or "Unconquerable Fortress" in on_screen_headline! Leave on_screen_headline empty "" on at least 8 of 10 scenes; ONLY use it on Scene 1 for crisp real context (e.g. "Alamut, Persia · 1090 AD") or on 1 stat_callout.\n'
-        '- MOBILE-SAFE TITLE: title MUST be strictly 28 to 50 characters, punchy and high-CTR (e.g., "How One Dagger Stopped an Entire Army"), NEVER a 65-char essay!\n'
-        '- ZERO AI cliches ("delve into", "tapestry", "in today\'s world").\n'
+    is_polish_short = (custom_mode == 'polish_story' and len(raw_story) >= 40)
+    sys_sm = (
+        'You are a world-class YouTube Shorts viral storyteller for "Beyond Known Fact" (9:16 micro-documentaries).\n'
+        'STEP 1 — DRAFT 3 AGGRESSIVE SCROLL-STOPPING HOOKS in hook_candidates (10-14 words each):\n'
+        '- Candidate 1: Immediate physical threat, sensory shock, or life-or-death stakes.\n'
+        '- Candidate 2: Impossible real-world paradox.\n'
+        '- Candidate 3: Brutal belief-reversal that flips a common assumption.\n'
+        'STRICT HOOK LAWS:\n'
+        '- NEVER start the first 3 seconds with an obscure proper noun, unfamiliar historical name, or textbook date!\n'
+        '- Put the sharpest candidate into selected_hook, and describe the EXACT 00:00 physical close-up visual in hook_visual_00s (so what the title promises appears IMMEDIATELY at 0:00!).\n'
+        'STEP 2 — WRITE ONE COMPLETE, COHESIVE master_narration (78 to 96 words TOTAL = ~32-38s):\n'
+        '- Start verbatim with selected_hook.\n'
+        '- Connect beats with BUT / THEREFORE causality (never flat encyclopedia lists).\n'
+        '- Deliver a COMPLETE, deeply satisfying payoff ending cleanly with a period (ZERO dangling cut-off phrases like "because of" or "which is why"!).\n'
+        '- 100% STANDALONE (ZERO "Part 1", ZERO "Watch full video", ZERO AI cliches like "delve", "tapestry", "testament").\n'
+        '- title: STRICTLY 26-50 chars (mobile-safe!), may include AT MOST 1 relevant topic emoji at the end.\n'
+        '- description_intro: 2 vivid sentences with 1-2 restrained topic-relevant emojis.\n'
+        '- pinned_comment: 1 engaging question with 1 natural emoji.\n'
+        + THUMBNAIL_RULES
+    )
+
+    if is_polish_short:
+        prompt_sm = (
+            f"USER PROVIDED FULL STORY TO POLISH FOR A 9:16 YOUTUBE SHORT (PRESERVE EXACT PLOT & FACTS — DO NOT INVENT A DIFFERENT TOPIC!):\n"
+            f"\"\"\"{raw_story[:3500]}\"\"\"\n\n"
+            f"Translate/polish this exact story into punchy, natural spoken English (78-96 words in master_narration). "
+            f"Sharpen the opening line into a scroll-stopping hook without changing the user's core story, preserve all real facts faithfully, and end cleanly with a complete closing sentence."
+        )
+    else:
+        prompt_sm = (
+            f"SELECTED SHORT IDEA:\n"
+            f"Topic/Title Direction: {idea.get('title') or custom_topic}\n"
+            f"Initial Hook Direction: {idea.get('hook') or ''}\n"
+            f"Premise: {idea.get('premise') or custom_topic}\n"
+            f"{learning_mem}\n\n"
+            f"Write the complete 78-96 word master_narration (with 3 aggressive hook_candidates -> pick sharpest selected_hook + exact 00:00 hook_visual_00s), "
+            f"period/setting rules (historical_period, visual_context, forbidden_elements), crisp 2-4 word scene1_context_tag (e.g. 'Amazon Basin' or 'Persia · 1090 AD'), "
+            f"mobile-safe title (<=50 chars), 2 alt_titles, high-CTR thumbnail_headline & thumbnail_prompt, description_intro, 14-18 tags (<430 chars, no #), 4 hashtags (#Shorts #BeyondKnownFact + 2), and pinned_comment."
+        )
+
+    print('[Short Step 1/2] Writing & Polishing Complete Master Script FIRST...', flush=True)
+    best_sm = None
+    best_wc = -1
+    cur_p = prompt_sm
+    for try_i in range(3):
+        cand = call_ai(sys_sm, cur_p, SHORT_MASTER_SCHEMA, 0.78 if try_i == 0 else 0.55, 3000)
+        mn = ' '.join(str(cand.get('master_narration') or '').split()).strip()
+        wc_m = len(mn.split())
+        dangling = bool(re.search(r'(?:\b(?:because of|because|which is why|and that is why|so that|leading to|due to|until|when|where|with|from|into|of|to|for|and|but|or|that)|[,;:\-\u2014])$', mn.lower()))
+        tlen = len(str(cand.get('title') or '').strip())
+        print(f'Short master script try {try_i+1}: {wc_m} words, title={tlen}c, dangling={dangling}', flush=True)
+        if wc_m > best_wc:
+            best_wc = wc_m
+            best_sm = cand
+        if 66 <= wc_m <= 110 and not dangling and tlen <= 56:
+            break
+        fixes = []
+        if wc_m < 66 or wc_m > 110:
+            fixes.append(f'Word count was {wc_m}; MUST be 78 to 96 words.')
+        if dangling:
+            fixes.append('Script ended on a dangling phrase; end with a COMPLETE closing sentence ending with a period!')
+        if tlen > 56:
+            fixes.append(f'Title was {tlen} chars; shorten to <= 50 chars!')
+        cur_p = prompt_sm + "\n\nCRITICAL FIX: " + " ".join(fixes)
+        time.sleep(1.2)
+
+    sm = best_sm or {}
+    # SAVE COMPLETE MASTER SCRIPT IMMEDIATELY BEFORE SHOT BREAKDOWN OR ASSET GENERATION!
+    json.dump(sm, open('master_script.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    open('master_script.txt', 'w', encoding='utf-8').write(
+        f"# {sm.get('title', 'Beyond Known Short')}\n"
+        f"# Selected Hook: {sm.get('selected_hook', '')}\n"
+        f"# 00:00 Visual: {sm.get('hook_visual_00s', '')}\n\n"
+        f"{sm.get('master_narration', '')}\n"
+    )
+    print('[Short Step 1/2] SAVED master_script.json & master_script.txt!', flush=True)
+
+    # STEP 2: Segment saved master_narration cleanly into 9-10 fast visual cuts (~3.3s/cut)
+    sys_sseg = (
+        'You are a viral YouTube Shorts Visual Director. Split the EXACT saved master_narration into 9 to 10 fast, dynamic visual beats (~3.3s each, 7-11 words per cut).\n'
+        'STRICT SEGMENTATION LAWS:\n'
+        '- PRESERVE EVERY WORD of master_narration in exact order without adding filler or repeating sentences! Split ONLY at natural clause or sentence boundaries.\n'
+        '- SCENE 1 (00:00) MUST depict hook_visual_00s directly (the exact concrete shock promised by the title!).\n'
+        '- LITERAL VISUAL MATCH on EVERY cut: match visual_spec strictly to the exact nouns/setting spoken in THAT cut and the period/context rules.\n'
+        '- NO GENERIC HYPE TOP BANNERS: Leave on_screen_headline empty "" on at least 8 of 10 cuts! ONLY put scene1_context_tag on Scene 1 (and optionally 1 verified stat_callout).\n'
+        '- Vary camera_motion and keep pause_after_ms between 40 and 95 (0 on final scene).\n'
         + MEDIA_ROUTING_RULES
     )
-    prompt_short = (
-        f"SELECTED STANDALONE SHORT IDEA:\n"
-        f"Title/Topic: {idea.get('title') or custom_topic}\n"
-        f"Opening Hook Direction: {idea.get('hook') or ''}\n"
-        f"Premise: {idea.get('premise') or custom_topic}\n"
-        f"{learning_mem}\n\n"
-        f"WRITE EXACTLY 10 FAST-PACED VISUAL SCENES (7 to 11 spoken words per scene, 75-96 words total = ~3.3s per cut):\n"
-        f"1. title: STRICTLY <= 50 characters, punchy & mobile-safe (complemented by 2-4 word curiosity-gap thumbnail_headline that does NOT repeat the title).\n"
-        f"2. Scene 1 MUST use the belief-reversal hook technique AND name the exact recognizable subject. Put ONLY a real location/era context in Scene 1 on_screen_headline (e.g., 'Persia · 1090 AD') and leave on_screen_headline empty '' on almost every other scene!\n"
-        f"3. Scenes 2-8 escalate the concrete evidence and visual story with a fresh camera angle or subject on EVERY single cut (NEVER repeat the same setting twice in a row).\n"
-        f"4. Scenes 9-10 deliver the full answer/payoff and end with a COMPLETE, memorable closing sentence ending with a period (ZERO dangling fragments).\n"
-        f"5. Choose media_provider intelligently per scene ('nasa_video' ONLY if space/planet/asteroid, 'wikimedia_image' ONLY if real landmark/fossil/artifact, 'stock_video' for atmospheric nature B-roll, 'ai_image' for period-accurate reconstructions).\n"
-        f"6. Use visual_component='cinematic' on 9 scenes, and at most ONE 'stat_callout' with 100% consistent units.\n"
-        f"7. pause_after_ms: 40 to 100 on routine cuts so narration flows seamlessly across cuts (0 on Scene 10).\n"
-        f"8. tags: 14-18 clean SEO keywords (no # symbols, total under 430 chars). hashtags: 4 tags including #Shorts and #BeyondKnownFact."
+    prompt_sseg = (
+        f"TITLE: {sm.get('title', '')}\n"
+        f"PERIOD/CONTEXT: {sm.get('historical_period', '')} | {sm.get('visual_context', '')}\n"
+        f"FORBIDDEN ELEMENTS: {sm.get('forbidden_elements', '')}\n"
+        f"SCENE 1 REQUIRED 00:00 VISUAL: {sm.get('hook_visual_00s', '')}\n"
+        f"SCENE 1 CONTEXT TAG: {sm.get('scene1_context_tag', '')}\n\n"
+        f"SAVED MASTER NARRATION (SPLIT FAITHFULLY INTO 9-10 VISUAL CUTS):\n{sm.get('master_narration', '')}"
     )
-    print('Generating Standalone Short 9:16 Blueprint via /api/ai-json...', flush=True)
-    best_short = None
-    best_wc = -1
-    cur_prompt = prompt_short
-    for s_try in range(3):
-        cand = call_ai(sys_short, cur_prompt, SHORT_SCHEMA, 0.76 if s_try == 0 else 0.55, 3600)
-        sc_list = cand.get('scenes') or []
-        wc_try = sum(len(str(s.get('narration', '')).split()) for s in sc_list)
-        print(f'Short draft try {s_try + 1}: {len(sc_list)} scenes, {wc_try} words', flush=True)
-        if wc_try > best_wc:
-            best_wc = wc_try
-            best_short = cand
-        last_nar = str((sc_list[-1] if sc_list else {}).get('narration') or '').strip()
-        dangling_end = bool(re.search(r'(?:\b(?:because of|because|which is why|and that is why|and that\'s why|so that|leading to|due to|until|when|where|with|from|into|of|to|for|and|but|or|that)|[,;:\-\u2014])$', last_nar.lower()))
-        title_len = len(str(cand.get('title') or '').strip())
-        if len(sc_list) >= 8 and 62 <= wc_try <= 115 and not dangling_end and title_len <= 56:
-            break
-        fix_reasons = []
-        if len(sc_list) < 8:
-            fix_reasons.append(f"Only {len(sc_list)} scenes generated; MUST write 9 to 10 tight scenes (~3.3s each) so visuals stay dynamic!")
-        if wc_try < 62 or wc_try > 115:
-            fix_reasons.append(f"Word count was {wc_try} words (MUST be 75 to 96 words across 10 scenes, 7-11 words per scene).")
-        if title_len > 56:
-            fix_reasons.append(f"Title was {title_len} chars (too long for mobile!); shorten title to <= 50 chars.")
-        if dangling_end:
-            fix_reasons.append(f'Final scene ended on an unfinished dangling phrase ("{last_nar[-55:]}"). Rewrite final scene as a COMPLETE, satisfying closing sentence ending with a period!')
-        cur_prompt = prompt_short + "\n\nCRITICAL FIX REQUIRED: " + " ".join(fix_reasons)
-        time.sleep(1.5)
-
-    bp_short = best_short or {}
-    bp_short['schema_version'] = '2.0'
-    bp_short['target_format'] = 'short'
-    for i, sc in enumerate(bp_short.get('scenes') or []):
+    print('[Short Step 2/2] Segmenting saved master script into 9-10 fast visual cuts...', flush=True)
+    seg_res = call_ai(sys_sseg, prompt_sseg, SHORT_SEG_SCHEMA, 0.55, 4096)
+    sc_out = seg_res.get('scenes') or []
+    for i, sc in enumerate(sc_out):
         sc['scene_index'] = i + 1
+        sc['historical_period'] = sm.get('historical_period', '')
+        sc['visual_context'] = sm.get('visual_context', '')
+        sc['forbidden_elements'] = sm.get('forbidden_elements', '')
         sc.setdefault('asset_key', '')
         sc.setdefault('reuse_asset_key', '')
+
+    bp_short = {
+        'schema_version': '2.0',
+        'target_format': 'short',
+        'title': sm.get('title') or 'Beyond Known Short',
+        'alt_titles': sm.get('alt_titles') or [],
+        'thumbnail_headline': sm.get('thumbnail_headline') or '',
+        'thumbnail_prompt': sm.get('thumbnail_prompt') or '',
+        'opening_hook': sm.get('selected_hook') or '',
+        'description_intro': sm.get('description_intro') or '',
+        'tags': sm.get('tags') or [],
+        'hashtags': sm.get('hashtags') or ['#Shorts', '#BeyondKnownFact'],
+        'pinned_comment': sm.get('pinned_comment') or '',
+        'era_style_bible': {
+            'period_label': sm.get('historical_period') or '',
+            'visual_style_suffix': sm.get('visual_context') or 'naturalistic high-contrast documentary photography, 35mm lens',
+            'forbidden_anachronisms': sm.get('forbidden_elements') or '',
+        },
+        'scenes': sc_out,
+    }
     json.dump(bp_short, open('expanded_blueprint.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    wc = sum(len(str(s.get('narration', '')).split()) for s in (bp_short.get('scenes') or []))
-    print(f'Short blueprint ready: {len(bp_short.get("scenes") or [])} scenes, {wc} words!', flush=True)
+    wc_f = sum(len(str(s.get('narration', '')).split()) for s in sc_out)
+    print(f'Short blueprint ready from saved Master Script: {len(sc_out)} fast cuts, {wc_f} words!', flush=True)
     raise SystemExit(0)
 
 # =========================================================
-# PATH B: 16:9 LONG-FORM DOCUMENTARY (8-10 MIN, 1200-1500 WORDS, 45-60 SHOTS)
+# PATH B: 16:9 STORY-FIRST MINI-DOCUMENTARY — SCRIPT-FIRST & SAVE-FIRST -> CLEAN SENTENCE-BOUNDARY SHOTS!
 # =========================================================
-OUTLINE_SCHEMA = {
+LONG_MASTER_SCHEMA = {
     'type': 'OBJECT',
     'properties': {
         'title': {'type': 'STRING'},
         'alt_titles': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
         'thumbnail_headline': {'type': 'STRING'},
         'thumbnail_prompt': {'type': 'STRING'},
-        'core_mystery': {'type': 'STRING'},
-        'arc_summary': {'type': 'STRING'},
-        'description_intro': {'type': 'STRING'},
-        'tags': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
-        'hashtags': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
-        'pinned_comment': {'type': 'STRING'},
+        'hook_candidates': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
+        'selected_hook': {'type': 'STRING'},
+        'hook_visual_00s': {'type': 'STRING'},
+        'story_architecture': {
+            'type': 'OBJECT',
+            'properties': {
+                'cold_open_moment': {'type': 'STRING'},
+                'central_question': {'type': 'STRING'},
+                'human_stakes': {'type': 'STRING'},
+                'causal_spine': {'type': 'STRING'},
+                'final_payoff': {'type': 'STRING'},
+            },
+            'required': ['cold_open_moment', 'central_question', 'human_stakes', 'causal_spine', 'final_payoff'],
+        },
         'era_style_bible': {
             'type': 'OBJECT',
             'properties': {
                 'period_label': {'type': 'STRING'},
+                'visual_context': {'type': 'STRING'},
                 'visual_style_suffix': {'type': 'STRING'},
                 'forbidden_anachronisms': {'type': 'STRING'},
                 'recurring_asset_keys': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
             },
-            'required': ['period_label', 'visual_style_suffix', 'forbidden_anachronisms', 'recurring_asset_keys'],
+            'required': ['period_label', 'visual_context', 'visual_style_suffix', 'forbidden_anachronisms', 'recurring_asset_keys'],
         },
-        'acts': {
+        'acts_scripts': {
             'type': 'ARRAY',
             'items': {
                 'type': 'OBJECT',
                 'properties': {
+                    'act_number': {'type': 'INTEGER'},
                     'act_name': {'type': 'STRING'},
-                    'scene_count': {'type': 'INTEGER'},
-                    'target_words': {'type': 'INTEGER'},
-                    'beat_goal': {'type': 'STRING'},
-                    'key_facts': {'type': 'STRING'},
-                    'uncertain_claims': {'type': 'STRING'},
-                    'transition_out': {'type': 'STRING'},
+                    'chapter_headline': {'type': 'STRING'},
+                    'dramatic_turn': {'type': 'STRING'},
+                    'full_narration': {'type': 'STRING'},
                 },
-                'required': ['act_name', 'scene_count', 'target_words', 'beat_goal', 'key_facts', 'uncertain_claims', 'transition_out'],
+                'required': ['act_number', 'act_name', 'chapter_headline', 'dramatic_turn', 'full_narration'],
             },
         },
+        'description_intro': {'type': 'STRING'},
+        'tags': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
+        'hashtags': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
+        'pinned_comment': {'type': 'STRING'},
     },
     'required': [
-        'title', 'alt_titles', 'thumbnail_headline', 'thumbnail_prompt', 'core_mystery',
-        'arc_summary', 'description_intro', 'tags', 'hashtags', 'pinned_comment', 'era_style_bible', 'acts'
+        'title', 'alt_titles', 'thumbnail_headline', 'thumbnail_prompt',
+        'hook_candidates', 'selected_hook', 'hook_visual_00s', 'story_architecture',
+        'era_style_bible', 'acts_scripts', 'description_intro', 'tags', 'hashtags', 'pinned_comment'
     ],
 }
 
-outline = payload.get('long_outline')
-if not outline or not outline.get('acts'):
-    print('Generating 5-Act 8-10 Min Documentary Master Outline + Era Style Bible...', flush=True)
-    sys_out = (
-        'You are the Executive Showrunner and Historical Researcher for "Beyond Known Fact", producing rigorous, '
-        'cinematic 8-to-10-minute (1,200-1,500 words, 48-56 shots) 16:9 YouTube documentaries. '
-        'CRITICAL ACCURACY RULE: Never invent sensational numbers or present historical hypotheses as proven facts. '
-        'Clearly separate documented evidence from scholarly debate.'
-    )
-    prompt_out = (
-        f"DOCUMENTARY IDEA:\nTitle/Topic: {idea.get('title') or custom_topic}\n"
-        f"Hook: {idea.get('hook') or ''}\nPremise: {idea.get('premise') or custom_topic}\n"
-        f"Thumbnail Direction: {idea.get('thumbnail_concept') or ''}\n{learning_mem}\n\n"
-        f"DESIGN EXACTLY 5 ACTS TOTALING ~52 SHOTS AND ~1,350 SPOKEN WORDS (8.5 to 9.5 minutes):\n"
-        f"- Act 1 — Cold Open (scene_count: 6, target_words: 155): Drop straight into the sensory scene/paradox at 0:00.\n"
-        f"- Act 2 — Primary Witnesses & World (scene_count: 11, target_words: 295): Documented accounts, period context, ending in Re-Hook #1.\n"
-        f"- Act 3 — The Deeper Pattern / Escalation (scene_count: 12, target_words: 320): Physical/historical turning point and unexpected complication.\n"
-        f"- Act 4 — Forensic Evidence & Consequences (scene_count: 14, target_words: 365): Scientific/archival evidence, nuance, separating coincidence from causation.\n"
-        f"- Act 5 — Reckoning & Lasting Echo (scene_count: 9, target_words: 215): Honest synthesis, avoiding clickbait exaggeration, haunting final image.\n\n"
-        f"ALSO DEFINE era_style_bible:\n"
-        f"- period_label: exact historical century/region\n"
-        f"- visual_style_suffix: concise 18-26 word positive photography lighting & color-grading directive (describe ONLY real lens, light, and muted tones — NEVER include negative words like 'no text' or 'zero text')\n"
-        f"- forbidden_anachronisms: comma-separated list of period-wrong buildings, costumes, weapons, or tropes to block\n"
-        f"- recurring_asset_keys: 4 to 6 clean snake_case keys (e.g. 'ancient_map_overview', 'key_glacier_site') for intentional visual callbacks.\n"
-        f"Provide title (STRICTLY 36-54 chars so it never truncates on mobile, ZERO 'Part 1', NO exaggeration), 2 alt_titles, 2-4 word curiosity-gap thumbnail_headline (do NOT just repeat the title!), realistic historical documentary 16:9 thumbnail_prompt (authentic aged materials, natural lighting, NO neon sci-fi glow and NEVER write 'no text' in the prompt), 3-sentence SEO description_intro, 16-22 comma-ready tags (<460 chars), 4 hashtags, and 1 thoughtful pinned_comment."
-    )
-    outline = call_ai(sys_out, prompt_out, OUTLINE_SCHEMA, 0.70, 4096)
-
-acts = outline.get('acts') or []
-era_bible = outline.get('era_style_bible') or {}
-era_period = str(era_bible.get('period_label') or 'Historical Documentary')
-era_suffix = str(era_bible.get('visual_style_suffix') or 'naturalistic overcast lighting, muted desaturated earth and slate-blue tones, 35mm documentary realism')
-era_forbidden = str(era_bible.get('forbidden_anachronisms') or 'modern objects, fantasy armor, Renaissance buildings in ancient scenes, text overlays')
-recurring_keys = [str(k).strip() for k in (era_bible.get('recurring_asset_keys') or []) if str(k).strip()]
-
-ACT_SHOTS_SCHEMA = {
+ACT_SEGMENT_SCHEMA = {
     'type': 'OBJECT',
     'properties': {
         'scenes': {
@@ -288,104 +355,156 @@ ACT_SHOTS_SCHEMA = {
     'required': ['scenes']
 }
 
-all_scenes = []
-known_asset_keys = []
-prev_summary = ''
-doc_covered_points = []
+is_polish_long = (custom_mode == 'polish_story' and len(raw_story) >= 80)
 
-sys_act = (
-    'You are an Emmy-caliber YouTube documentary screenwriter and Shot Planner (style: LEMMiNO, RealLifeLore, History Dose) '
-    'for "Beyond Known Fact". Write gripping, natural spoken English — ZERO fluff, ZERO "in this video", ZERO AI cliches '
-    '("delve", "tapestry", "testament", "realm", "shrouded in mystery").\n'
-    'HISTORICAL ACCURACY: State documented facts clearly, and explicitly frame debated hypotheses using grounded language ("scholars debate", "one hypothesis suggests", "surviving accounts report").\n'
-    'SHOT PACING: Split narration at natural story/sentence beats (18 to 32 spoken words per shot = ~7 to 12 seconds). Never split mid-phrase.\n'
-    'VISUAL VARIETY: Never put two similar dark cityscapes or two identical framing concepts back-to-back. Alternate wide establishing shots, intimate human details, archival manuscripts/artifacts, maps/stats, and scientific imagery.\n'
+series_block = ""
+if series_ctx:
+    forbidden_ov = "\n".join(f"- DO NOT REPEAT: {x}" for x in (series_ctx.get('other_episodes_forbidden_overlap') or []))
+    tease_next = str(series_ctx.get('next_episode_tease') or '').strip()
+    series_block = (
+        f"\n3-PART INDEPENDENT MINI-SERIES CONTEXT (Episode {series_ctx.get('episode_number')} of 3 — Theme: {series_ctx.get('series_theme')}):\n"
+        f"- THIS EPISODE'S EXCLUSIVE ANGLE: {series_ctx.get('angle_label', '')} | Focus: {series_ctx.get('exclusive_facts_focus', '')}\n"
+        f"- STRICT SERIES LEDGER (COVERED IN OTHER EPISODES — NEVER REPEAT!):\n{forbidden_ov}\n"
+        f"- STANDALONE RULE: A viewer who has NOT seen the other episodes must learn a complete, self-contained story! NEVER put 'Part 1/2/3' in the title.\n"
+        + (f"- SUBTLE END-SCREEN BRIDGE: In the final closing sentence, leave a natural curiosity spark pointing toward: \"{tease_next}\".\n" if tease_next else "")
+    )
+
+sys_master = (
+    'You are an Emmy-caliber Documentary Showrunner & Master Storyteller (blending LEMMiNO, Fern, and HBO narrative craft) for "Beyond Known Fact".\n'
+    'YOUR MISSION: Write ONE complete, unforgettable, cohesive Master Documentary Script FIRST (before any shot breakdown) so the viewer CANNOT look away.\n'
+    'MASTER STORYTELLING LAWS:\n'
+    '1. AGGRESSIVE HOOK WITHOUT SPOILING THE PAYOFF: Draft 3 scroll-stopping hook_candidates (<=15 words each). Pick the sharpest as selected_hook. NEVER start with an obscure proper noun or textbook date ("In 552 AD..."). Do NOT spoil the whole answer in the first 10 seconds — open a burning question!\n'
+    '2. CONTENT-DRIVEN NATURAL RUNTIME (ZERO PADDING!): Let the genuine depth of the story dictate its exact length — typically 4.5 to 7 tight, electric minutes (~720 to 1,050 words total across 4 crisp Acts). NEVER stretch or pad to hit 8-10 minutes! Only go longer if there are genuinely distinct, non-repetitive twists.\n'
+    '3. SHOW, DO NOT LECTURE: Use concrete sensory details, human stakes, and BUT / THEREFORE causal momentum. Mix vivid narrative sentences with short 4-to-7-word punchlines.\n'
+    '4. ZERO REPETITION & ZERO ACADEMIC BOILERPLATE: NEVER repeat any fact or threat twice! STRICTLY FORBIDDEN to overuse robotic templates like "Scholars debate...", "Surviving historical accounts report...", "Historical records show...", or "One hypothesis suggests..." (express uncertainty naturally like a real filmmaker, NEVER mechanically!).\n'
+    '5. FACTUAL RIGOR: Never invent fake percentages or fake statistics. Separate proven evidence from legend naturally.\n'
+    '6. PACKAGING: title MUST be 32-52 chars (clean documentary authority, mobile-safe, ZERO "Part 1/2/3", 0 or at most 1 tasteful emoji ONLY if it truly fits). description_intro: 3 compelling sentences with 1-2 contextual emojis. pinned_comment: 1 sharp debate question with 1 emoji.\n'
+    + THUMBNAIL_RULES
+)
+
+if is_polish_long:
+    prompt_master = (
+        f"USER PROVIDED FULL STORY TO POLISH INTO A 16:9 MINI-DOCUMENTARY (FAITHFULLY PRESERVE THE USER'S EXACT STORY, PLOT & FACTS!):\n"
+        f"\"\"\"{raw_story[:6000]}\"\"\"\n\n"
+        f"Translate/polish this exact story into cinematic, natural spoken English divided into 4 cohesive Acts in acts_scripts. "
+        f"Do NOT change the user's plot or invent a different topic — only elevate spoken flow, sharpen the opening hook while honoring their story, build era_style_bible, and package metadata."
+    )
+else:
+    prompt_master = (
+        f"DOCUMENTARY SUBJECT:\n"
+        f"Title Direction: {idea.get('title') or custom_topic}\n"
+        f"Initial Hook Direction: {idea.get('hook') or ''}\n"
+        f"Premise: {idea.get('premise') or custom_topic}\n"
+        f"Thumbnail Direction: {idea.get('thumbnail_concept') or ''}\n"
+        f"{series_block}{learning_mem}\n\n"
+        f"WRITE THE COMPLETE, COHESIVE MASTER SCRIPT ACROSS 4 TIGHT ACTS (total ~740 to 1,040 words = ~5 to 7 minutes, ZERO repeated facts!):\n"
+        f"- Act 1 (Cold Open, ~120-160w): Start verbatim with selected_hook + sensory scene + burning central question (do NOT reveal the final resolution yet!).\n"
+        f"- Act 2 (The Stakes / Hidden World, ~190-270w): Ground real people, forces, and why the obvious path fails; end on a genuine twist.\n"
+        f"- Act 3 (The Mechanism / Turning Point, ~220-310w): Unpack the bold move, hidden connection, or forensic breakthrough step-by-step with brand-new concrete details.\n"
+        f"- Act 4 (The Payoff & Lasting Echo, ~170-250w): Deliver the resonant answer honestly and close on one unforgettable final image.\n\n"
+        f"Also define era_style_bible (period_label, visual_context listing authentic clothes/architecture/objects, positive photography visual_style_suffix with ZERO 'no text' words, and strict forbidden_anachronisms)."
+    )
+
+print('[Long Step 1/2] Writing & Polishing Complete Master Script FIRST (before any shot/asset work)...', flush=True)
+master_doc = call_ai(sys_master, prompt_master, LONG_MASTER_SCHEMA, 0.74, 7168)
+acts_scripts = master_doc.get('acts_scripts') or []
+if not acts_scripts:
+    raise RuntimeError('MASTER_SCRIPT_EMPTY: acts_scripts missing!')
+
+# SAVE COMPLETE MASTER SCRIPT IMMEDIATELY TO DISK BEFORE DOING ANYTHING ELSE!
+json.dump(master_doc, open('master_script.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+script_lines = [
+    f"# {master_doc.get('title', 'Beyond Known Documentary')}",
+    f"# Selected Hook: {master_doc.get('selected_hook', '')}",
+    f"# 00:00 Visual: {master_doc.get('hook_visual_00s', '')}",
+    f"# Period: {(master_doc.get('era_style_bible') or {}).get('period_label', '')}",
+    "",
+]
+total_master_words = 0
+for a_i, asc in enumerate(acts_scripts):
+    fnar = ' '.join(str(asc.get('full_narration') or '').split()).strip()
+    total_master_words += len(fnar.split())
+    script_lines.append(f"## ACT {a_i+1}: {asc.get('act_name', f'Act {a_i+1}')} ({asc.get('chapter_headline', '')})")
+    script_lines.append(fnar)
+    script_lines.append("")
+open('master_script.txt', 'w', encoding='utf-8').write("\n".join(script_lines))
+print(f'[Long Step 1/2] SAVED master_script.json & master_script.txt ({len(acts_scripts)} acts, {total_master_words} words)!', flush=True)
+
+# =========================================================
+# STEP 2: FAITHFUL SENTENCE-BOUNDARY SHOT SEGMENTATION OF SAVED MASTER SCRIPT
+# =========================================================
+era_bible = master_doc.get('era_style_bible') or {}
+era_period = str(era_bible.get('period_label') or 'Documentary')
+era_vis_ctx = str(era_bible.get('visual_context') or '')
+era_suffix = str(era_bible.get('visual_style_suffix') or 'naturalistic documentary cinematography, muted realistic lighting, 35mm lens')
+era_forbidden = str(era_bible.get('forbidden_anachronisms') or 'modern cameras, modern clothing, modern cargo ships, eyeglasses, baseball caps, fantasy glow')
+
+sys_seg = (
+    'You are an Emmy-caliber Documentary Visual Director & Editor for "Beyond Known Fact".\n'
+    'YOUR TASK: Segment the ALREADY-WRITTEN Act script below into vivid, meaningful visual shots.\n'
+    'STRICT SEGMENTATION & VISUAL LAWS:\n'
+    '1. ZERO MID-PHRASE SLICING: EVERY shot narration MUST consist of 1 to 2 COMPLETE sentences ending in proper punctuation (. ! ?). STRICTLY FORBIDDEN to split one sentence into 5-word stuttering fragments!\n'
+    '2. FAITHFUL TO SAVED SCRIPT: Preserve the Act script words faithfully in exact sequence — DO NOT rewrite, repeat, or pad!\n'
+    '3. MEANINGFUL VISUAL SHIFTS: Aim for ~18 to 34 words per shot (~7-12s), changing shot whenever the concept, location, or dramatic beat shifts.\n'
+    '4. CHAPTER CARDS: The FIRST shot of Act 2, Act 3, Act 4 (etc.) MUST have visual_component="chapter_card" with chapter_label="CHAPTER N" and chapter_title/on_screen_headline set to the short chapter headline.\n'
+    '5. QUOTE & STAT DISCIPLINE: ONLY use stat_callout for a REAL verified number actually spoken in THAT shot (NEVER invent percentages!). ONLY use quote_card for a real primary quote >= 6 words with real attribution in stat_value (NEVER a 2-word label!).\n'
+    '6. PERIOD & SCALE ACCURACY: Every visual_spec MUST explicitly state the exact period, authentic clothing/materials, and accurate physical scale/count (e.g., if narration says two monks, show TWO robed monks; if tiny eggs, show tiny millimeter-scale specks!).\n'
     + MEDIA_ROUTING_RULES
 )
 
-for act_idx, act in enumerate(acts):
-    act_num = act_idx + 1
-    default_counts = [6, 11, 12, 14, 9]
-    target_shots = int(act.get('scene_count') or (default_counts[act_idx] if act_idx < len(default_counts) else 10))
-    target_shots = max(5, min(15, target_shots))
-    target_words = int(act.get('target_words') or (target_shots * 26))
-    per_min = max(16, int(target_words / max(1, target_shots)) - 6)
-    per_max = max(per_min + 8, int(target_words / max(1, target_shots)) + 8)
+all_scenes = []
+known_asset_keys = []
 
-    # Split large acts (>10 shots) into two balanced micro-batches so LLM output is rich, never truncated, and hits 45-60 shots cleanly
-    sub_batches = [target_shots] if target_shots <= 9 else [target_shots // 2, target_shots - (target_shots // 2)]
-    act_scenes_collected = []
+for a_idx, asc in enumerate(acts_scripts):
+    act_num = a_idx + 1
+    act_name = str(asc.get('act_name') or f'Chapter {act_num}').strip()
+    ch_head = str(asc.get('chapter_headline') or act_name).strip()
+    act_text = ' '.join(str(asc.get('full_narration') or '').split()).strip()
+    act_wc = max(20, len(act_text.split()))
+    ideal_shots = max(4, min(12, int(round(act_wc / 25.0))))
+    avail_reuse = ', '.join(known_asset_keys[-8:]) if known_asset_keys else 'NONE YET'
+    recent_specs = ' | '.join(str(s.get('visual_spec', ''))[:60] for s in all_scenes[-3:])
 
-    for b_idx, batch_shots in enumerate(sub_batches):
-        batch_words = int(round(target_words * (batch_shots / float(target_shots))))
-        is_act_start = (b_idx == 0)
-        part_hint = (
-            f"PART {b_idx + 1} of {len(sub_batches)} of this Act"
-            if len(sub_batches) > 1
-            else "FULL ACT"
-        )
-        if len(sub_batches) > 1:
-            part_scope_rule = (
-                "FIRST HALF ONLY: Cover ONLY the opening half of this Act's setup and initial facts. Leave the deeper twist, second half of evidence, and closing transition for PART 2!"
-                if b_idx == 0
-                else "SECOND HALF ONLY (STRICT ANTI-REPETITION!): PART 1 ALREADY INTRODUCED THIS ACT! DO NOT re-introduce the Act, DO NOT re-state any date, person, discovery, or fact already narrated in PART 1 below! Continue IMMEDIATELY from the final sentence of PART 1 into brand-new evidence, deeper implications, and the Act's closing transition."
-            )
-        else:
-            part_scope_rule = "Cover this Act cleanly from start to finish without repeating facts from previous Acts."
+    prompt_seg = (
+        f"DOCUMENTARY TITLE: {master_doc.get('title', '')}\n"
+        f"PERIOD: {era_period}\n"
+        f"ALLOWED VISUAL CONTEXT: {era_vis_ctx}\n"
+        f"STRICTLY FORBIDDEN ELEMENTS: {era_forbidden}\n"
+        f"ACT {act_num}/{len(acts_scripts)}: {act_name} | CHAPTER HEADLINE: {ch_head}\n"
+        f"{'SHOT 1 (00:00) REQUIRED VISUAL: ' + str(master_doc.get('hook_visual_00s') or '') if act_num == 1 else 'SHOT 1 MUST BE visual_component=chapter_card, chapter_label=CHAPTER ' + str(act_num) + ', on_screen_headline=' + ch_head}\n"
+        f"ALREADY CREATED asset_keys FOR RARE CALLBACK (<=1 per Act, NEVER back-to-back): {avail_reuse}\n"
+        f"RECENT VISUALS (DO NOT REPEAT): {recent_specs or 'None'}\n\n"
+        f"SAVED ACT {act_num} NARRATION (~{act_wc} words -> split cleanly into ~{ideal_shots} complete-sentence shots):\n"
+        f"\"\"\"{act_text}\"\"\"\n\n"
+        f"Visual Mix: ~25-35% real archival (met_museum_image for artifacts/art/coins/textiles OR wikimedia_image for real sites/manuscripts/maps/science), ~10% nasa_video (ONLY outer space/Earth orbit!) or stock_video, ~55-65% ai_image (pure physical period-accurate photography, ZERO 'no text' words!).\n"
+        f"Vary camera_motion (push_in|pull_out|pan_left|pan_right|pan_up|snap_zoom) and transition (fade|cut|whip_pan|slide_up|zoom_punch). Use sfx_cue='silence' on ~60% of routine cuts."
+    )
+    print(f'[Long Step 2/2] Segmenting saved Act {act_num}/{len(acts_scripts)} ({act_wc}w -> ~{ideal_shots} shots)...', flush=True)
+    seg_res = call_ai(sys_seg, prompt_seg, ACT_SEGMENT_SCHEMA, 0.55, 6144)
+    act_shots = seg_res.get('scenes') or []
 
-        act_so_far_lines = [f"- S{k+1}: {str(s.get('narration', '')).strip()}" for k, s in enumerate(act_scenes_collected)]
-        act_so_far_block = "\n".join(act_so_far_lines)[-1300:] if act_so_far_lines else "None yet (start of Act)."
-        prior_acts_brief = " | ".join(doc_covered_points[-10:])[-600:] if doc_covered_points else "None yet."
-        avail_reuse_str = ', '.join(known_asset_keys[-10:]) if known_asset_keys else 'NONE YET'
-        recent_specs = ' | '.join(str(s.get('visual_spec', ''))[:65] for s in all_scenes[-4:])
+    # Deterministic safety guarantee: Act 2..N ALWAYS starts with its Chapter Card!
+    if act_num >= 2 and act_shots:
+        act_shots[0]['visual_component'] = 'chapter_card'
+        act_shots[0]['chapter_label'] = f'CHAPTER {act_num}'
+        act_shots[0]['chapter_title'] = ch_head[:44]
+        if not str(act_shots[0].get('on_screen_headline') or '').strip():
+            act_shots[0]['on_screen_headline'] = ch_head[:44]
 
-        prompt_act = (
-            f"DOCUMENTARY TITLE: {outline.get('title', '')}\n"
-            f"CORE MYSTERY: {outline.get('core_mystery', '')}\n"
-            f"OVERALL ARC: {outline.get('arc_summary', '')}\n"
-            f"ERA STYLE BIBLE ({era_period}):\n"
-            f"- Visual Look: {era_suffix}\n"
-            f"- STRICTLY FORBIDDEN ANACHRONISMS: {era_forbidden}\n"
-            f"- Already Created asset_keys Available for Rare Callback Reuse: {avail_reuse_str}\n"
-            f"{learning_mem}\n\n"
-            f"CURRENT ACT ({act_num}/{len(acts)} — {part_hint}): {act.get('act_name', f'Act {act_num}')}\n"
-            f"- PART SCOPE RULE: {part_scope_rule}\n"
-            f"- Beat Goal: {act.get('beat_goal', '')}\n"
-            f"- Documented Facts Pool for this Act: {act.get('key_facts', '')}\n"
-            f"- Uncertain / Debated Points (DO NOT state as proven fact!): {act.get('uncertain_claims', '')}\n"
-            f"- Transition Out: {act.get('transition_out', '') if b_idx == len(sub_batches) - 1 else 'End mid-momentum so PART 2 continues seamlessly without restarting.'}\n"
-            f"- ALREADY NARRATED IN EARLIER ACTS (DO NOT REPEAT): {prior_acts_brief}\n"
-            f"- ALREADY NARRATED IN PART 1 OF THIS ACT (STRICTLY FORBIDDEN TO REPEAT!):\n{act_so_far_block}\n"
-            f"- Last Sentence Spoken Before This Batch: {prev_summary or 'COLD OPEN (0:00). Drop straight into the strongest concrete historical moment!'}\n"
-            f"- Recent Visuals (DO NOT REPEAT): {recent_specs or 'None'}\n\n"
-            f"DESIGN EXACTLY {batch_shots} STORY-DRIVEN SHOTS totaling ~{batch_words} spoken words ({per_min}-{per_max} words per shot):\n"
-            f"1. {'First shot of Acts 2..5 MUST use visual_component=chapter_card with chapter_label=CHAPTER ' + str(act_num) + ' and short 3-5 word on_screen_headline.' if (is_act_start and act_num >= 2) else 'Use visual_component=cinematic on most shots, and selectively use stat_callout (verified numbers in stat_value) or quote_card (real primary-source quotes). NEVER use chapter_card in PART 2!'}\n"
-            f"2. Visual Mix: ~30% wikimedia_image (real ruins/artifacts/manuscripts/maps/scientific photos with precise 2-4 word media_query), ~10% nasa_video (ONLY if space/Earth-from-orbit/atmosphere!) or stock_video, ~60% ai_image (pure physical 16:9 historical photography — NEVER ask AI to draw maps with labels, text, inscriptions, or modern labs/x-ray skulls, and NEVER write 'no text' or 'zero text' inside visual_spec!).\n"
-            f"3. Smart Reuse: Assign a clean snake_case asset_key to major original scenes. Keep reuse_asset_key empty '' on at least 85% of shots (use AT MOST 1 intentional callback in this batch, NEVER back-to-back).\n"
-            f"4. Vary camera_motion (push_in | pull_out | pan_left | pan_right | pan_up | snap_zoom) and transition (fade | cut | whip_pan | slide_up | zoom_punch). Never use the same camera_motion 3 times in a row.\n"
-            f"5. sfx_cue: use 'silence' on ~60% of routine narration cuts so audio breathes naturally; use 'whoosh', 'bass drop', 'clock tick', or 'wind' ONLY on chapter starts, major reveals, and sharp transitions.\n"
-            f"6. pause_after_ms: 140 to 420 (higher after chapter cards or dramatic beats)."
-        )
-        print(f'Shot-Planning Act {act_num}/{len(acts)} ({part_hint}, target={batch_shots} shots)...', flush=True)
-        act_res = call_ai(sys_act, prompt_act, ACT_SHOTS_SCHEMA, 0.70, 6144)
-        batch_list = act_res.get('scenes') or []
-        for sc in batch_list:
-            sc['act_index'] = act_num
-            sc['act_name'] = act.get('act_name', f'Chapter {act_num}')
-            ak = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('asset_key') or '').lower()).strip('_')
-            rk = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('reuse_asset_key') or '').lower()).strip('_')
-            sc['asset_key'] = ak
-            sc['reuse_asset_key'] = rk if (rk and rk in known_asset_keys) else ''
-            if ak and ak not in known_asset_keys and not sc['reuse_asset_key']:
-                known_asset_keys.append(ak)
-            act_scenes_collected.append(sc)
-            all_scenes.append(sc)
-        prev_summary = ' '.join(str(s.get('narration', '')) for s in batch_list[-2:])[:320]
-        if batch_list:
-            doc_covered_points.append(f"A{act_num}P{b_idx+1}: " + str(batch_list[0].get('narration', ''))[:85] + " ... " + str(batch_list[-1].get('narration', ''))[:85])
-        time.sleep(1.2)
-
-    print(f'Act {act_num}/{len(acts)} complete: {len(act_scenes_collected)} shots planned', flush=True)
+    for sc in act_shots:
+        sc['act_index'] = act_num
+        sc['act_name'] = act_name
+        sc['historical_period'] = era_period
+        sc['visual_context'] = era_vis_ctx
+        sc['forbidden_elements'] = era_forbidden
+        ak = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('asset_key') or '').lower()).strip('_')
+        rk = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('reuse_asset_key') or '').lower()).strip('_')
+        sc['asset_key'] = ak
+        sc['reuse_asset_key'] = rk if (rk and rk in known_asset_keys) else ''
+        if ak and ak not in known_asset_keys and not sc['reuse_asset_key']:
+            known_asset_keys.append(ak)
+        all_scenes.append(sc)
+    time.sleep(1.0)
 
 for idx, sc in enumerate(all_scenes):
     sc['scene_index'] = idx + 1
@@ -393,18 +512,19 @@ for idx, sc in enumerate(all_scenes):
 expanded = {
     'schema_version': '2.0',
     'target_format': 'long',
-    'title': outline.get('title') or 'Beyond Known Documentary',
-    'alt_titles': outline.get('alt_titles') or [],
-    'thumbnail_headline': outline.get('thumbnail_headline') or '',
-    'thumbnail_prompt': outline.get('thumbnail_prompt') or '',
-    'opening_hook': (all_scenes[0].get('narration', '') if all_scenes else '')[:180],
-    'description_intro': outline.get('description_intro') or '',
-    'tags': outline.get('tags') or [],
-    'hashtags': outline.get('hashtags') or ['#History', '#Mystery', '#Documentary', '#BeyondKnown'],
-    'pinned_comment': outline.get('pinned_comment') or '',
+    'title': master_doc.get('title') or 'Beyond Known Documentary',
+    'alt_titles': master_doc.get('alt_titles') or [],
+    'thumbnail_headline': master_doc.get('thumbnail_headline') or '',
+    'thumbnail_prompt': master_doc.get('thumbnail_prompt') or '',
+    'opening_hook': master_doc.get('selected_hook') or (all_scenes[0].get('narration', '') if all_scenes else '')[:180],
+    'description_intro': master_doc.get('description_intro') or '',
+    'tags': master_doc.get('tags') or [],
+    'hashtags': master_doc.get('hashtags') or ['#Documentary', '#Mystery', '#BeyondKnown'],
+    'pinned_comment': master_doc.get('pinned_comment') or '',
+    'story_architecture': master_doc.get('story_architecture') or {},
     'era_style_bible': era_bible,
     'scenes': all_scenes,
 }
 json.dump(expanded, open('expanded_blueprint.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
 tot_words = sum(len(str(s.get('narration', '')).split()) for s in all_scenes)
-print(f'Long-Form Shot Plan ready: {len(all_scenes)} shots, {tot_words} words, {len(known_asset_keys)} unique asset_keys!', flush=True)
+print(f'Long-Form Blueprint ready from saved Master Script: {len(all_scenes)} shots, {tot_words} words, {len(known_asset_keys)} unique keys!', flush=True)
