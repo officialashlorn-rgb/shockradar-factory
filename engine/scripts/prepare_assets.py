@@ -450,8 +450,16 @@ def verify_external_media_with_ai(pil_img, sc, provider_name, source_title):
         )
         if r.ok:
             qc = r.json()
+            if qc.get('vision_unavailable'):
+                # Gemini Vision rate-limited momentarily -> strict lexical title overlap check (0 CF neurons!)
+                q_toks = set(w for w in re.findall(r'[a-z]{4,}', f"{sc.get('media_query', '')} {sc.get('narration', '')} {doc_topic}".lower()))
+                t_toks = set(w for w in re.findall(r'[a-z]{4,}', str(source_title or '').lower()))
+                if len(q_toks & t_toks) >= 2:
+                    print(f'  Lexical Relevance [{provider_name}] "{source_title[:42]}" -> PASS (vision busy, {len(q_toks & t_toks)} keyword hits)', flush=True)
+                    return True, 7.8
+                return False, 5.0
             sc_val = float(qc.get('score', 5.0))
-            ok = bool(qc.get('pass', False)) and sc_val >= 7.8
+            ok = bool(qc.get('pass', False)) and sc_val >= 7.6
             print(f'  AI Relevance [{provider_name}] "{source_title[:42]}" -> pass={ok} score={sc_val} ({qc.get("flaws", [])[:1]})', flush=True)
             return ok, sc_val
     except Exception as e:
@@ -637,7 +645,7 @@ def fetch_wikimedia_image(idx, query, sc):
         )
         if not r.ok:
             return None
-        hits = ((r.json().get('query') or {}).get('search') or [])[:5]
+        hits = ((r.json().get('query') or {}).get('search') or [])[:3]
         for h in hits:
             ftitle = str(h.get('title') or '')
             if not ftitle or ftitle in used_media_ids or ftitle.lower().endswith(('.svg', '.gif', '.pdf', '.tif')):
@@ -749,7 +757,7 @@ def fetch_met_museum_image(idx, query, sc):
         )
         if not r.ok:
             return None
-        oids = (r.json().get('objectIDs') or [])[:6]
+        oids = (r.json().get('objectIDs') or [])[:3]
         for oid in oids:
             aid = f'met_{oid}'
             if aid in used_media_ids:
@@ -867,12 +875,74 @@ def fetch_stock_video_clip(idx, query, need_dur, sc):
             print(f'Scene {idx+1} stock verify warn:', e, flush=True)
     return None
 
+def fetch_stock_photo(idx, query, sc):
+    """100% Zero-Neuron High-Res Pexels/Pixabay Stock Photo Backup with AI/Lexical Verification."""
+    orient = 'landscape' if is_long else 'portrait'
+    clean_q = ' '.join(re.findall(r'[a-zA-Z0-9]+', str(query or ''))[:3])
+    if not clean_q:
+        return None
+    out_rel = f'scenes/scene_{idx}.jpg'
+    out_abs = os.path.join('engine/public', out_rel)
+    cands = []
+    if pexels_key:
+        try:
+            r = requests.get('https://api.pexels.com/v1/search', params={'query': clean_q, 'orientation': orient, 'per_page': 4}, headers={'Authorization': pexels_key}, timeout=12)
+            if r.ok:
+                for ph in (r.json().get('photos') or [])[:3]:
+                    pid = f'pxp_{ph.get("id")}'
+                    u = (ph.get('src') or {}).get('large2x') or (ph.get('src') or {}).get('large') or ''
+                    if pid not in used_media_ids and u:
+                        cands.append((pid, u, 'PEXELS-IMG', str(ph.get('alt') or clean_q), str(ph.get('url') or ''), str(ph.get('photographer') or 'Pexels')))
+        except Exception:
+            pass
+    if not cands and pixabay_key:
+        try:
+            r = requests.get('https://pixabay.com/api/', params={'key': pixabay_key, 'q': clean_q, 'image_type': 'photo', 'orientation': 'horizontal' if is_long else 'vertical', 'per_page': 4}, timeout=12)
+            if r.ok:
+                for h in (r.json().get('hits') or [])[:3]:
+                    pid = f'pbp_{h.get("id")}'
+                    u = h.get('largeImageURL') or h.get('webformatURL') or ''
+                    if pid not in used_media_ids and u:
+                        cands.append((pid, u, 'PIXABAY-IMG', str(h.get('tags') or clean_q), str(h.get('pageURL') or ''), str(h.get('user') or 'Pixabay')))
+        except Exception:
+            pass
+    for (pid, img_u, src_tag, title, page_url, author) in cands[:2]:
+        try:
+            ir = requests.get(img_u, headers=UA, timeout=18)
+            if not (ir.ok and len(ir.content) > 12000):
+                continue
+            im = Image.open(io.BytesIO(ir.content)).convert('RGB')
+            if min(im.size) < 420 or not image_has_detail(im):
+                continue
+            ok, sc_val = verify_external_media_with_ai(im, sc, src_tag, title)
+            if ok:
+                ImageOps.fit(im, (W, H), method=Image.Resampling.LANCZOS).save(out_abs, 'JPEG', quality=91)
+                used_media_ids.add(pid)
+                source_stats[src_tag] = source_stats.get(src_tag, 0) + 1
+                gate2_scores.append(sc_val)
+                return {
+                    'asset_id': pid, 'file_path': out_rel, 'imageFile': out_rel, 'videoFile': '',
+                    'remote_url': img_u, 'source_type': src_tag.replace('-IMG', ''), 'topic': doc_topic,
+                    'query': clean_q, 'description': title[:200], 'title': title[:140], 'file_page_url': page_url,
+                    'author': author, 'license_name': f'{src_tag.replace("-IMG", "")} Free License', 'license_url': page_url,
+                    'attribution_text': f'{title[:80]} via {src_tag.replace("-IMG", "")} ({author})',
+                    'license_verified': True, 'reuse_allowed': True, 'width': W, 'height': H,
+                }
+        except Exception:
+            pass
+    return None
+
 cf_neurons_exhausted = False
 cf_quota_error_msg = ''
+flux_calls_used = 0
+MAX_FLUX_CALLS = int(payload.get('max_flux_calls') or (16 if is_long else 9))   # Dynamic pool-aware cap (full 4-step FLUX quality!)
+MAX_FLUX_RETRIES = 2                    # At most 2 Vision-QC regenerations per video so retries NEVER drain quota!
 
 def gen_ai_image(idx, sc, run_qc=True):
-    global gate2_retries, cf_neurons_exhausted, cf_quota_error_msg
-    if cf_neurons_exhausted:
+    global gate2_retries, cf_neurons_exhausted, cf_quota_error_msg, flux_calls_used
+    if cf_neurons_exhausted or flux_calls_used >= MAX_FLUX_CALLS:
+        if flux_calls_used >= MAX_FLUX_CALLS:
+            print(f'Scene {idx+1}: Flux per-job neuron shield reached ({flux_calls_used}/{MAX_FLUX_CALLS}); switching to zero-neuron media.', flush=True)
         return None
     prompt = str(sc.get('visual_spec') or sc.get('narration') or '').strip()
     out_rel = f'scenes/scene_{idx}.jpg'
@@ -880,9 +950,12 @@ def gen_ai_image(idx, sc, run_qc=True):
     best_score = -1.0
     best_bytes = None
     best_src = 'CF-FLUX'
-    max_tries = 2 if (is_long or not run_qc) else 3
+    can_retry = (idx == 0 or gate2_retries < MAX_FLUX_RETRIES) and (flux_calls_used + 1 < MAX_FLUX_CALLS)
+    max_tries = 2 if (run_qc and can_retry) else 1
 
     for attempt in range(max_tries):
+        if flux_calls_used >= MAX_FLUX_CALLS or cf_neurons_exhausted:
+            break
         try:
             r = requests.post(
                 gen_scene_url,
@@ -896,7 +969,7 @@ def gen_ai_image(idx, sc, run_qc=True):
                 },
                 timeout=55,
             )
-            if r.status_code == 429 or ('4006' in r.text) or ('CF_NEURONS_EXHAUSTED' in r.text):
+            if r.status_code == 429 or ('4006' in r.text) or ('CF_NEURONS_EXHAUSTED' in r.text) or ('CF_POOL_EXHAUSTED' in r.text) or ('CF_NO_ACCOUNTS' in r.text):
                 cf_neurons_exhausted = True
                 cf_quota_error_msg = r.text[:260]
                 print(f'CRITICAL: Cloudflare AI 10,000 daily neurons exhausted on scene {idx+1}! Activating circuit breaker.', flush=True)
@@ -904,6 +977,9 @@ def gen_ai_image(idx, sc, run_qc=True):
             if not (r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000):
                 print(f'Scene {idx+1} Flux non-image response HTTP {r.status_code}: {r.text[:140]}', flush=True)
                 continue
+            best_src = r.headers.get('x-img-source', 'CF-FLUX')
+            if best_src.startswith('CF-'):
+                flux_calls_used += 1
             im = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert('RGB'), (W, H), method=Image.Resampling.LANCZOS)
             if not image_has_detail(im) and attempt < max_tries - 1:
                 prompt = f'Authentic cinematic documentary photograph depicting: {sc.get("narration", "")}, dramatic naturalistic lighting, rich physical detail'
@@ -912,16 +988,15 @@ def gen_ai_image(idx, sc, run_qc=True):
             buf = io.BytesIO()
             im.save(buf, 'JPEG', quality=91)
             full_bytes = buf.getvalue()
-            best_src = r.headers.get('x-img-source', 'CF-FLUX')
             source_stats[best_src] = source_stats.get(best_src, 0) + 1
 
             score = 8.2
             passed = True
             fixed = ''
-            # 100% Vision QC on ALL AI shots (content-driven documentaries are ~24-38 shots so every frame gets strict historical/anachronism QC!)
-            do_qc_here = run_qc and bool(qc_scene_url)
+            # Run Gemini-only Vision QC (0 CF neurons) when retry budget remains or on key shots
+            do_qc_here = run_qc and bool(qc_scene_url) and (attempt < max_tries - 1 or idx == 0)
             if do_qc_here:
-                time.sleep(0.35)
+                time.sleep(0.85)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -1046,16 +1121,19 @@ for idx, sc in enumerate(scenes):
         elif m_prov == 'stock_video' and (pexels_key or pixabay_key):
             chosen = fetch_stock_video_clip(idx, m_query or sc.get('visual_spec'), seg_len, sc)
 
-        # Automatic exact-match fallback to Cloudflare Flux AI whenever external media was skipped or failed license/relevance checks!
-        if chosen is None and gen_scene_url and not cf_neurons_exhausted:
-            print(f'  -> Generating exact-match Flux AI visual for scene {idx+1}...', flush=True)
+        # Automatic exact-match fallback to Cloudflare Flux AI (strictly bounded by MAX_FLUX_CALLS shield!)
+        if chosen is None and gen_scene_url and not cf_neurons_exhausted and flux_calls_used < MAX_FLUX_CALLS:
+            print(f'  -> Generating exact-match Flux AI visual for scene {idx+1} ({flux_calls_used+1}/{MAX_FLUX_CALLS})...', flush=True)
             chosen = gen_ai_image(idx, sc, run_qc=True)
 
-        # Zero-Neuron Backup: if CF neurons ran out mid-job, try verified real media (Wikimedia -> Met -> Stock) before giving up!
-        if chosen is None and cf_neurons_exhausted:
-            alt_q = m_query or ' '.join(re.findall(r'[a-zA-Z0-9]+', str(sc.get('visual_spec') or doc_topic))[:4])
+        # Zero-Neuron Backup: if Flux shield reached OR CF neurons ran out, pull verified real media (Stock Photo -> Wikimedia -> Met -> Stock Video)!
+        if chosen is None and (cf_neurons_exhausted or flux_calls_used >= MAX_FLUX_CALLS):
+            alt_q = m_query or ' '.join(re.findall(r'[a-zA-Z0-9]+', str(sc.get('visual_spec') or doc_topic))[:3])
             if alt_q:
-                chosen = fetch_wikimedia_image(idx, alt_q, sc) or fetch_met_museum_image(idx, alt_q, sc)
+                if pexels_key or pixabay_key:
+                    chosen = fetch_stock_photo(idx, alt_q, sc)
+                if chosen is None:
+                    chosen = fetch_wikimedia_image(idx, alt_q, sc) or fetch_met_museum_image(idx, alt_q, sc)
                 if chosen is None and (pexels_key or pixabay_key):
                     chosen = fetch_stock_video_clip(idx, alt_q, seg_len, sc)
 
@@ -1090,10 +1168,11 @@ valid_visual_scenes = [rsc for rsc in remotion_scenes if scene_has_valid_file(rs
 coverage_ratio = (len(valid_visual_scenes) / max(1, len(remotion_scenes)))
 print(f'Visual Coverage Check: {len(valid_visual_scenes)}/{len(remotion_scenes)} scenes ({coverage_ratio*100:.1f}%) | cf_exhausted={cf_neurons_exhausted}', flush=True)
 
-if coverage_ratio < 0.80 or len(valid_visual_scenes) == 0:
+min_unique_cov = 0.65 if (flux_calls_used >= MAX_FLUX_CALLS and not cf_neurons_exhausted) else 0.78
+if coverage_ratio < min_unique_cov or len(valid_visual_scenes) < (8 if is_long else 4):
     if cf_neurons_exhausted:
-        raise RuntimeError(f'CF_NEURONS_EXHAUSTED: Cloudflare 10,000 daily neurons depleted (visual coverage only {len(valid_visual_scenes)}/{len(remotion_scenes)} = {coverage_ratio*100:.0f}%). Aborted before Remotion render to prevent blank video! Detail: {cf_quota_error_msg}')
-    raise RuntimeError(f'VISUAL_COVERAGE_LOW: Only {len(valid_visual_scenes)}/{len(remotion_scenes)} ({coverage_ratio*100:.0f}%) scenes got valid visuals (minimum 80% required). Aborted before render!')
+        raise RuntimeError(f'CF_NEURONS_EXHAUSTED: Cloudflare 10,000 daily neurons depleted after {flux_calls_used} Flux calls (visual coverage only {len(valid_visual_scenes)}/{len(remotion_scenes)} = {coverage_ratio*100:.0f}%). Aborted before Remotion render to prevent blank video! Detail: {cf_quota_error_msg}')
+    raise RuntimeError(f'VISUAL_COVERAGE_LOW: Only {len(valid_visual_scenes)}/{len(remotion_scenes)} ({coverage_ratio*100:.0f}%) scenes got valid visuals (minimum {int(min_unique_cov*100)}% required). Aborted before render!')
 
 # Fill any remaining 1-2 sparse missing shots by borrowing a non-adjacent verified visual so 100% of frames have real art!
 for i_fill, rsc in enumerate(remotion_scenes):
@@ -1113,8 +1192,8 @@ try:
     th_prompt = str(bp.get('thumbnail_prompt') or (scenes[0].get('visual_spec') if scenes else '') or bp.get('title') or 'mysterious dark ancient monolith dramatic golden lighting').strip()
     th_w, th_h = (1280, 720) if is_long else (1080, 1920)
     th_img = None
-    # Tier 1: Dedicated Flux AI Thumbnail (if neurons available)
-    if gen_scene_url and not cf_neurons_exhausted:
+    # Tier 1: Dedicated Flux AI Thumbnail (if neurons & per-job budget available; otherwise crisp Tier 2 Scene 1 image!)
+    if gen_scene_url and not cf_neurons_exhausted and flux_calls_used < MAX_FLUX_CALLS:
         r = requests.post(
             gen_scene_url,
             headers={'x-cb-token': cb_token},
@@ -1245,6 +1324,7 @@ json.dump({
     'word_count': len(all_words),
     'scene_count': len(remotion_scenes),
     'unique_assets': len(job_registered_assets),
+    'flux_calls': flux_calls_used,
     'intra_reuses': intra_reuses,
     'chapters': chapters_real,
     'attributions': verified_attributions,

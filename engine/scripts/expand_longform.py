@@ -445,7 +445,7 @@ sys_seg = (
     'STRICT SEGMENTATION & VISUAL LAWS:\n'
     '1. ZERO MID-PHRASE SLICING: EVERY shot narration MUST consist of 1 to 2 COMPLETE sentences ending in proper punctuation (. ! ?). STRICTLY FORBIDDEN to split one sentence into 5-word stuttering fragments!\n'
     '2. FAITHFUL TO SAVED SCRIPT: Preserve the Act script words faithfully in exact sequence — DO NOT rewrite, repeat, or pad!\n'
-    '3. MEANINGFUL VISUAL SHIFTS: Aim for ~18 to 34 words per shot (~7-12s), changing shot whenever the concept, location, or dramatic beat shifts.\n'
+    '3. MEANINGFUL VISUAL SHIFTS: Aim for ~28 to 44 words per shot (~11-16s of smooth documentary camera motion), changing shot whenever the concept, location, or dramatic beat shifts.\n'
     '4. CHAPTER CARDS: Act 1 Shot 1 (00:00) MUST ALWAYS be visual_component="cinematic" (NEVER chapter_card at 00:00!). ONLY the FIRST shot of Act 2, Act 3, Act 4 (etc.) MUST have visual_component="chapter_card" with chapter_label="CHAPTER N" and chapter_title/on_screen_headline set to the short chapter headline.\n'
     '5. CLEAN CINEMATIC FRAME (ZERO POWERPOINT CLUTTER): On routine "cinematic" shots, leave on_screen_headline="" and stat_value="" EMPTY! Only add a brief 2-4 word place/year tag on at most 1 establishing shot per Act. ONLY use stat_callout for a REAL verified number EXPLICITLY SPOKEN in THAT exact shot narration (NEVER invent "100%" or counts!). ONLY use quote_card for a real quote >= 6 words with real attribution.\n'
     '6. PERIOD & SCALE ACCURACY: Every visual_spec MUST explicitly state the exact period, authentic clothing/materials, and accurate physical scale/count (e.g., if narration says two monks, show TWO robed monks; if tiny eggs, show tiny millimeter-scale specks!).\n'
@@ -461,7 +461,7 @@ for a_idx, asc in enumerate(acts_scripts):
     ch_head = str(asc.get('chapter_headline') or act_name).strip()
     act_text = ' '.join(str(asc.get('full_narration') or '').split()).strip()
     act_wc = max(20, len(act_text.split()))
-    ideal_shots = max(4, min(12, int(round(act_wc / 25.0))))
+    ideal_shots = max(4, min(7, int(round(act_wc / 36.0))))
     avail_reuse = ', '.join(known_asset_keys[-8:]) if known_asset_keys else 'NONE YET'
     recent_specs = ' | '.join(str(s.get('visual_spec', ''))[:60] for s in all_scenes[-3:])
 
@@ -476,7 +476,7 @@ for a_idx, asc in enumerate(acts_scripts):
         f"RECENT VISUALS (DO NOT REPEAT): {recent_specs or 'None'}\n\n"
         f"SAVED ACT {act_num} NARRATION (~{act_wc} words -> split cleanly into ~{ideal_shots} complete-sentence shots):\n"
         f"\"\"\"{act_text}\"\"\"\n\n"
-        f"Visual Mix: ~25-35% real archival (met_museum_image for artifacts/art/coins/textiles OR wikimedia_image for real sites/manuscripts/maps/science), ~10% nasa_video (ONLY outer space/Earth orbit!) or stock_video, ~55-65% ai_image (pure physical period-accurate photography, ZERO 'no text' words!).\n"
+        f"Visual Mix: ~40-50% real verified media (met_museum_image for artifacts/art/coins/textiles OR wikimedia_image for real sites/ruins/nature/science/maps OR stock_video/nasa_video where relevant), ~40-50% ai_image (pure physical period-accurate photography, ZERO 'no text' words!), plus 1 tasteful non-adjacent callback via reuse_asset_key when appropriate.\n"
         f"Vary camera_motion (push_in|pull_out|pan_left|pan_right|pan_up|snap_zoom) and transition (fade|cut|whip_pan|slide_up|zoom_punch). Use sfx_cue='silence' on ~60% of routine cuts."
     )
     print(f'[Long Step 2/2] Segmenting saved Act {act_num}/{len(acts_scripts)} ({act_wc}w -> ~{ideal_shots} shots)...', flush=True)
