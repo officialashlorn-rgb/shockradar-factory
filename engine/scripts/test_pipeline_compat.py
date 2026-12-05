@@ -20,7 +20,7 @@ def make_valid_long_v2_blueprint(n_shots=50):
     transitions = ['fade', 'cut', 'whip_pan', 'fade']
     for i in range(n_shots):
         act_idx = 1 if i < 6 else 2 if i < 17 else 3 if i < 29 else 4 if i < 42 else 5
-        is_ch = i in (6, 17, 29, 42)
+        is_ch = False  # Clean Full-Screen Policy: ZERO on-screen chapter/stat cards!
         if i == 10:
             mp, mq = 'wikimedia_image', 'Theodosian Walls Constantinople'
         elif i == 48:
@@ -45,14 +45,14 @@ def make_valid_long_v2_blueprint(n_shots=50):
             'chapter_label': f'CHAPTER {act_idx}' if is_ch else '',
             'chapter_title': f'Act {act_idx} Title' if is_ch else '',
             'narration': nar,
-            'visual_component': 'chapter_card' if is_ch else ('stat_callout' if i == 20 else 'cinematic'),
+            'visual_component': 'cinematic',
             'media_provider': mp,
             'media_query': mq,
             'visual_spec': f'Authentic 6th-century documentary still for beat {i+1}, muted overcast light, zero text',
             'asset_key': '' if rk else ak,
             'reuse_asset_key': rk,
             'on_screen_headline': f'Chapter {act_idx}' if is_ch else '',
-            'stat_value': '-2.5°C' if i == 20 else '',
+            'stat_value': '',
             'camera_motion': motions[i % len(motions)],
             'transition': transitions[i % len(transitions)],
             'sfx_cue': 'whoosh' if is_ch else 'silence',
@@ -187,21 +187,22 @@ def run_all_tests():
         assert not missing, f'Missing Remotion fields: {missing}'
     print("[PASS 7/10] End-to-end Blueprint -> prepare_assets -> Remotion contract verified!")
 
-    # Test 8: Anti-Fragmentation Auto-Merge + Missing CHAPTER Card Restoration + Bad Quote Card Downgrade
+    # Test 8: Anti-Fragmentation Auto-Merge + Full On-Screen Title/Card Stripping + Stutter Word Cleanup
     bp_frag = make_valid_long_v2_blueprint(24)
     bp_frag['scenes'][1]['narration'] = 'Forensic evidence reveals'          # mid-phrase fragment!
-    bp_frag['scenes'][2]['narration'] = 'a hidden ancient network.'          # continuation!
-    bp_frag['scenes'][6]['visual_component'] = 'cinematic'                   # dropped CHAPTER 2 card!
+    bp_frag['scenes'][2]['narration'] = 'heavy wooden heavy-duty lifeboats.' # continuation + stutter!
+    bp_frag['scenes'][6]['visual_component'] = 'chapter_card'                # forbidden on-screen chapter card!
+    bp_frag['scenes'][6]['on_screen_headline'] = 'The Frozen Abyss'
     bp_frag['scenes'][8]['visual_component'] = 'quote_card'
-    bp_frag['scenes'][8]['on_screen_headline'] = 'Imperial Decree'           # meaningless 2-word quote card!
+    bp_frag['scenes'][8]['on_screen_headline'] = 'Imperial Decree'
     r8_pre = validate_blueprint(bp_frag, 'long')
     assert not r8_pre['ok'] and len(r8_pre['fixable_errors']) >= 3
     bp_frag_fixed, f_acts = auto_repair_once(bp_frag, 'long')
     r8_post = validate_blueprint(bp_frag_fixed, 'long')
-    assert r8_post['ok'], f'Test 8 anti-fragmentation repair failed: {r8_post}'
-    assert 'Forensic evidence reveals a hidden ancient network.' in bp_frag_fixed['scenes'][1]['narration']
-    assert any(s.get('act_index') == 2 and s.get('visual_component') == 'chapter_card' for s in bp_frag_fixed['scenes'])
-    print(f"[PASS 8/10] Anti-fragmentation merge + missing CHAPTER restore + bad quote downgrade PASSED ({len(f_acts)} repairs)")
+    assert r8_post['ok'], f'Test 8 repair failed: {r8_post}'
+    assert 'heavy wooden lifeboats.' in bp_frag_fixed['scenes'][1]['narration']
+    assert all(s.get('visual_component') == 'cinematic' and not s.get('on_screen_headline') and not s.get('stat_value') for s in bp_frag_fixed['scenes'])
+    print(f"[PASS 8/13] Anti-fragmentation merge + stutter cleaner + 100% on-screen title strip PASSED ({len(f_acts)} repairs)")
 
     # Test 9: Roman Numeral & Persian/Historical TTS Pronunciation + Clean Caption Display
     tts_clean = helpers['tts_pronounce_clean']
@@ -256,7 +257,68 @@ def run_all_tests():
     assert r11_post['ok'], f'Test 11 repair failed: {r11_post}'
     assert bp_clean_fixed['scenes'][0]['visual_component'] == 'cinematic'
     assert bp_clean_fixed['scenes'][3]['stat_value'] == ''
-    print("[PASS 11/11] 00:00 hook protection + ungrounded stat_value stripping PASSED!")
+    print("[PASS 11/12] 00:00 hook protection + ungrounded stat_value stripping PASSED!")
+
+    # Test 12: High-density 64-shot fast-cut Long-Form Documentary (~6.5 min, ~6s/shot) + 5-word punchline sentence
+    bp_fast = make_valid_long_v2_blueprint(64)
+    bp_fast['scenes'][2]['narration'] = 'Then the sea froze solid.'
+    r12 = validate_blueprint(bp_fast, 'long')
+    assert r12['ok'], f'Test 12 (64-shot fast-cut doc) failed: {r12}'
+    assert r12['stats']['scene_count'] == 64
+    print("[PASS 12/13] 64-shot fast-cut documentary + crisp 5-word punchline validation PASSED!")
+
+    # Test 13: Verify clean zero-title Long-Form preserves act_index/act_name for real YouTube Description Chapters!
+    acts_found = sorted(set(s.get('act_index') for s in bp_fast['scenes'] if s.get('act_index')))
+    assert len(acts_found) >= 4, f'Expected >=4 acts for YouTube timestamps, got {acts_found}'
+    assert all(s.get('visual_component') == 'cinematic' and s.get('on_screen_headline') == '' for s in bp_fast['scenes'])
+    print("[PASS 13/14] Zero on-screen titles with intact Act metadata for YouTube Chapter timestamps PASSED!")
+
+    # Test 14: Short Auto-Repair for 15 excess cuts + 1-word micro-cut ('Gone.') + 2-scene under-split Short!
+    bp_short_15 = {
+        'schema_version': '2.0',
+        'title': 'The Ancient Fast Food Joint Buried Alive',
+        'tags': ['pompeii', 'shorts'],
+        'hashtags': ['#Shorts', '#History'],
+        'scenes': [
+            {
+                'scene_index': i + 1,
+                'narration': 'Gone.' if i == 4 else f'Roman street counters in Pompeii served hot spiced stew during cut {i+1}.',
+                'visual_component': 'cinematic',
+                'media_provider': 'ai_image',
+                'media_query': '',
+                'visual_spec': f'Ancient Roman Pompeii stone counter beat {i+1}',
+                'on_screen_headline': 'POMPEII' if i == 0 else '',
+                'stat_value': '',
+                'camera_motion': 'push_in',
+                'transition': 'fade',
+                'sfx_cue': 'silence',
+                'pause_after_ms': 50,
+            }
+            for i in range(15)
+        ],
+    }
+    r14_pre = validate_blueprint(bp_short_15, 'short')
+    assert not r14_pre['ok']
+    bp_short_15_fixed, acts14 = auto_repair_once(bp_short_15, 'short')
+    r14_post = validate_blueprint(bp_short_15_fixed, 'short')
+    assert r14_post['ok'], f'Test 14a (15-cut + 1-word Short repair) failed: {r14_post}'
+    assert 4 <= len(bp_short_15_fixed['scenes']) <= 12
+    assert all(not s.get('on_screen_headline') for s in bp_short_15_fixed['scenes'])
+
+    bp_short_2 = {
+        'schema_version': '2.0',
+        'title': 'The Impossible Machine Found in a Shipwreck',
+        'tags': ['antikythera', 'shorts'],
+        'hashtags': ['#Shorts', '#History'],
+        'scenes': [
+            {'scene_index': 1, 'narration': 'Divers pulled a bronze computer from an ancient Roman shipwreck off Greece that shocked every scientist who scanned its corroded gears.', 'visual_component': 'cinematic', 'media_provider': 'ai_image', 'media_query': '', 'visual_spec': 'Bronze gears underwater', 'on_screen_headline': '', 'stat_value': '', 'camera_motion': 'push_in', 'transition': 'fade', 'sfx_cue': 'whoosh', 'pause_after_ms': 50},
+            {'scene_index': 2, 'narration': 'Inside the encrusted stone lump sat thirty interlocking bronze wheels built to predict solar eclipses and planetary orbits over two thousand years ago.', 'visual_component': 'cinematic', 'media_provider': 'ai_image', 'media_query': '', 'visual_spec': 'Ancient bronze clockwork mechanism', 'on_screen_headline': '', 'stat_value': '', 'camera_motion': 'pull_out', 'transition': 'fade', 'sfx_cue': 'silence', 'pause_after_ms': 0},
+        ],
+    }
+    bp_short_2_fixed, _ = auto_repair_once(bp_short_2, 'short')
+    r14b_post = validate_blueprint(bp_short_2_fixed, 'short')
+    assert r14b_post['ok'] and len(bp_short_2_fixed['scenes']) >= 6, f'Test 14b (2-scene Short split) failed: {r14b_post}'
+    print(f"[PASS 14/14] Short 15-cut + 1-word merge + 2-scene auto-split + compact-word tolerance PASSED ({len(acts14)} repairs)!")
 
 if __name__ == '__main__':
     run_all_tests()

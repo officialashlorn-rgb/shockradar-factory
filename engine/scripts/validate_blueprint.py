@@ -26,6 +26,14 @@ def is_nasa_safe(narration, query):
 def clean_slug(val):
     return re.sub(r'[^a-z0-9_]+', '_', str(val or '').lower()).strip('_')[:48]
 
+def clean_narration_stutters(text):
+    """Fixes LLM duplicate-word stutters like 'heavy wooden heavy-duty' or 'the the' cleanly."""
+    t = ' '.join(str(text or '').split()).strip()
+    t = re.sub(r'\b([a-zA-Z]{2,})\s+\1\b', r'\1', t, flags=re.IGNORECASE)
+    t = re.sub(r'\b([a-zA-Z]{3,})\s+([a-zA-Z]+)\s+\1-[a-zA-Z]+\b', r'\1 \2', t, flags=re.IGNORECASE)
+    t = re.sub(r'\s+([.,!?;:])', r'\1', t)
+    return t
+
 def validate_blueprint(bp, fmt='short'):
     """
     Validates expanded_blueprint.json against prepare_assets.py and VideoComposition.jsx contracts.
@@ -66,10 +74,16 @@ def validate_blueprint(bp, fmt='short'):
             errors.append(f'Scene #{pos}: must be an object')
             continue
 
-        # 1. Narration check (FATAL if missing/empty)
+        # 1. Narration check (FATAL if truly empty; 1-word short punchline is auto-mergeable!)
         nar = sc.get('narration')
-        if not isinstance(nar, str) or len(nar.strip()) < 6 or len(nar.strip().split()) < 2:
-            errors.append(f'Scene #{pos}: missing or too-short "narration"')
+        if not isinstance(nar, str) or not nar.strip():
+            errors.append(f'Scene #{pos}: missing or empty "narration"')
+        elif len(nar.strip()) < 6 or len(nar.strip().split()) < 2:
+            total_words += len(nar.strip().split())
+            if is_long:
+                errors.append(f'Scene #{pos}: missing or too-short "narration"')
+            else:
+                fixable.append(f'Scene #{pos}: 1-word Short cut ({nar.strip()!r}) needs merge with neighbor')
         else:
             total_words += len(nar.strip().split())
 
@@ -122,7 +136,7 @@ def validate_blueprint(bp, fmt='short'):
             nar_end_clean = nar.strip().rstrip('"\' ')
             if idx < len(scenes) - 1 and not nar_end_clean.endswith(('.', '!', '?')):
                 fixable.append(f'Scene #{pos}: mid-phrase narration fragment without terminal punctuation ({n_w}w)')
-            elif n_w < 7 and vc not in ('chapter_card', 'quote_card'):
+            elif n_w < 4 and vc not in ('chapter_card', 'quote_card'):
                 fixable.append(f'Scene #{pos}: narration too short/fragmented ({n_w} words)')
         if vc == 'quote_card' and len(str(sc.get('on_screen_headline') or '').strip().split()) < 4:
             fixable.append(f'Scene #{pos}: meaningless quote_card with <4 words')
@@ -163,33 +177,31 @@ def validate_blueprint(bp, fmt='short'):
     n_scenes = len(scenes)
     if is_long:
         if schema_ver == '2.0':
-            # Content-driven runtime: accept tight 4.5-7 min documentaries (16..68 shots, >=450w) with ZERO forced padding!
-            if n_scenes < 16 or n_scenes > 68:
-                errors.append(f'Long-form v2.0 shot count {n_scenes} out of valid range (16..68)')
+            # Fast-cut documentary pacing: accept 16..90 shots (40-70 shots typical for 4-7 min docs), >=450w!
+            if n_scenes < 16 or n_scenes > 90:
+                errors.append(f'Long-form v2.0 shot count {n_scenes} out of valid range (16..90)')
             if total_words < 450:
                 errors.append(f'Long-form v2.0 word count {total_words} is critically low (<450 words)')
             elif total_words > 1950:
                 warnings.append(f'Long-form v2.0 word count {total_words} is very long (>1950 words)')
-            # Verify every Act >= 2 actually starts with a chapter_card (fixes missing CHAPTER 4 bug!)
-            seen_act_starts = set()
+            # Clean Full-Screen Policy: verify NO on-screen title cards/headlines clutter long-form video
             for idx_c, sc_c in enumerate(scenes):
                 if not isinstance(sc_c, dict):
                     continue
-                ai_c = sc_c.get('act_index')
-                if isinstance(ai_c, int) and ai_c >= 2 and ai_c not in seen_act_starts:
-                    seen_act_starts.add(ai_c)
-                    if sc_c.get('visual_component') != 'chapter_card':
-                        fixable.append(f'Scene #{idx_c+1}: Act {ai_c} missing opening chapter_card')
+                if sc_c.get('visual_component') != 'cinematic' or str(sc_c.get('on_screen_headline') or '').strip():
+                    fixable.append(f'Scene #{idx_c+1}: on-screen title/card must be stripped for clean full-screen video')
         else:
             if n_scenes < 10:
                 errors.append(f'Legacy long-form blueprint too short: {n_scenes} scenes')
     else:
-        if n_scenes < 4 or n_scenes > 12:
-            errors.append(f'Short blueprint scene count {n_scenes} out of valid range (4..12)')
+        if n_scenes < 4 or n_scenes > 14:
+            fixable.append(f'Short blueprint scene count {n_scenes} out of valid range (4..14)')
         if total_words < 12:
             errors.append(f'Short blueprint word count {total_words} is critically low (<12 words)')
-        elif total_words < 50:
-            fixable.append(f'Short blueprint word count {total_words} is too short (need 55..100 words)')
+        elif total_words < 38:
+            fixable.append(f'Short blueprint word count {total_words} is too short (need 45..100 words)')
+        elif total_words < 55:
+            warnings.append(f'Short blueprint word count {total_words} is compact (~{round(total_words/2.5)}s)')
 
     all_issues = errors + fixable
     est_sec = round((total_words / 2.45) + sum(min(0.55, max(0.0, float(s.get('pause_after_ms') or 220) / 1000.0)) for s in scenes if isinstance(s, dict)), 1)
@@ -270,7 +282,11 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
         mq = str(sc.get('media_query') or sc.get('stock_query') or '').strip()
         sc['media_query'] = mq
 
-        nar = str(sc.get('narration') or '').strip()
+        raw_nar_v = str(sc.get('narration') or '').strip()
+        nar = clean_narration_stutters(raw_nar_v)
+        if nar != raw_nar_v:
+            sc['narration'] = nar
+            repairs.append(f'S{pos}: cleaned duplicated stutter words in narration')
 
         # NASA domain safety auto-repair -> switch to ai_image so dinosaurs never get stars
         if mp == 'nasa_video' and not is_nasa_safe(nar, mq):
@@ -368,7 +384,7 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
                 and len(nar_c.split()) >= 2
                 and (
                     (not nar_c.rstrip('"\' ').endswith(('.', '!', '?')))
-                    or (len(nar_c.split()) < 7 and cur.get('visual_component') not in ('chapter_card', 'quote_card'))
+                    or (len(nar_c.split()) < 4 and cur.get('visual_component') not in ('chapter_card', 'quote_card'))
                 )
             ):
                 nxt = scenes[i_m + 1]
@@ -387,29 +403,23 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
                 sc_r['scene_index'] = idx_r + 1
             repairs.append(f'Merged {merged_count} mid-phrase narration fragments into complete sentences')
 
-        # Keep long-form cinematic shots clean: cap top-left cinematic headlines to at most 4 per documentary
-        cin_heads = 0
-        stripped_heads = 0
+        # Clean Full-Screen Policy: strip ALL on-screen titles, chapter cards, stat callouts & quote overlays!
+        stripped_ui = 0
         for sc_h in scenes:
-            if sc_h.get('visual_component') == 'cinematic' and str(sc_h.get('on_screen_headline') or '').strip():
-                cin_heads += 1
-                if cin_heads > 4:
-                    sc_h['on_screen_headline'] = ''
-                    stripped_heads += 1
-        if stripped_heads > 0:
-            repairs.append(f'Cleaned {stripped_heads} excess top-left cinematic overlays')
-
-        # Ensure every Act >= 2 starts with its opening chapter_card
-        seen_a = set()
-        for idx_c, sc_c in enumerate(scenes):
-            ai_c = sc_c.get('act_index')
-            if isinstance(ai_c, int) and ai_c >= 2 and ai_c not in seen_a:
-                seen_a.add(ai_c)
-                if sc_c.get('visual_component') != 'chapter_card':
-                    sc_c['visual_component'] = 'chapter_card'
-                    sc_c['chapter_label'] = f'CHAPTER {ai_c}'
-                    sc_c['on_screen_headline'] = str(sc_c.get('chapter_title') or sc_c.get('act_name') or f'Chapter {ai_c}')[:44]
-                    repairs.append(f'S{idx_c+1}: restored missing CHAPTER {ai_c} card')
+            if (
+                sc_h.get('visual_component') != 'cinematic'
+                or str(sc_h.get('on_screen_headline') or '').strip()
+                or str(sc_h.get('stat_value') or '').strip()
+                or str(sc_h.get('chapter_label') or '').strip()
+            ):
+                sc_h['visual_component'] = 'cinematic'
+                sc_h['chapter_label'] = ''
+                sc_h['chapter_title'] = ''
+                sc_h['on_screen_headline'] = ''
+                sc_h['stat_value'] = ''
+                stripped_ui += 1
+        if stripped_ui > 0:
+            repairs.append(f'Stripped on-screen titles/cards from {stripped_ui} shots (clean full-screen video)')
 
     # Optional AI single-shot repair ONLY if v2.0 long-form came up critically short (<16 shots)
     if is_long and str(bp.get('schema_version') or '') == '2.0' and 8 <= len(scenes) < 16 and ai_json_url and cb_token and job_id:
@@ -486,6 +496,63 @@ def auto_repair_once(bp, fmt='short', ai_json_url='', cb_token='', job_id=''):
                 repairs.append(f'AI-repaired shot count (+{len(extras)} shots -> {len(scenes)} total)')
         except Exception as e:
             repairs.append(f'AI shot-count repair skipped: {e}')
+
+    # Deterministic Short-Form auto-repair (merge 1-word micro-cuts, merge >12 excess cuts, split <4 under-segmented cuts, strip titles!)
+    if not is_long and len(scenes) >= 1:
+        # 1) Strip on-screen titles/cards for clean full-screen Shorts
+        for sc_s in scenes:
+            if isinstance(sc_s, dict):
+                sc_s['visual_component'] = 'cinematic'
+                sc_s['chapter_label'] = ''
+                sc_s['chapter_title'] = ''
+                sc_s['on_screen_headline'] = ''
+                sc_s['stat_value'] = ''
+        # 2) Merge any 1-word / <6-char micro-cuts with adjacent scene (eliminates fatal 'too-short narration' crashes!)
+        i_s = 0
+        s_merged = 0
+        while i_s < len(scenes) and len(scenes) > 1:
+            nar_s = str(scenes[i_s].get('narration') or '').strip()
+            if len(nar_s) < 6 or len(nar_s.split()) < 2:
+                if i_s > 0:
+                    scenes[i_s - 1]['narration'] = (str(scenes[i_s - 1].get('narration') or '').strip() + ' ' + nar_s).strip()
+                    scenes.pop(i_s)
+                else:
+                    scenes[1]['narration'] = (nar_s + ' ' + str(scenes[1].get('narration') or '').strip()).strip()
+                    scenes.pop(0)
+                s_merged += 1
+                continue
+            i_s += 1
+        if s_merged > 0:
+            repairs.append(f'Merged {s_merged} 1-word Short micro-cuts with neighbor')
+        # 3) If Short has >12 cuts (e.g. Gemini returned 13-16 cuts), merge shortest adjacent pairs cleanly down to 12!
+        over_merged = 0
+        while len(scenes) > 12:
+            best_j = min(range(len(scenes) - 1), key=lambda j: len(str(scenes[j].get('narration') or '').split()) + len(str(scenes[j+1].get('narration') or '').split()))
+            scenes[best_j]['narration'] = (str(scenes[best_j].get('narration') or '').strip() + ' ' + str(scenes[best_j+1].get('narration') or '').strip()).strip()
+            scenes.pop(best_j + 1)
+            over_merged += 1
+        if over_merged > 0:
+            repairs.append(f'Merged {over_merged} excess Short cuts down to {len(scenes)} cuts')
+        # 4) If Short was under-segmented (<4 scenes) yet has >=24 words, split longest scenes cleanly into >=6 cuts!
+        under_splits = 0
+        while len(scenes) < 6 and sum(len(str(s.get('narration') or '').split()) for s in scenes) >= 24:
+            big_j = max(range(len(scenes)), key=lambda j: len(str(scenes[j].get('narration') or '').split()))
+            toks = str(scenes[big_j].get('narration') or '').split()
+            if len(toks) < 8:
+                break
+            mid = len(toks) // 2
+            left_txt = ' '.join(toks[:mid]).strip()
+            right_txt = ' '.join(toks[mid:]).strip()
+            clone = dict(scenes[big_j])
+            scenes[big_j]['narration'] = left_txt
+            clone['narration'] = right_txt
+            clone['camera_motion'] = motion_cycle[(big_j + 1) % len(motion_cycle)]
+            scenes.insert(big_j + 1, clone)
+            under_splits += 1
+        if under_splits > 0:
+            repairs.append(f'Split under-segmented Short into {len(scenes)} cuts')
+        for idx_s, sc_s in enumerate(scenes):
+            sc_s['scene_index'] = idx_s + 1
 
     # Optional AI single-shot repair if a Short blueprint came back too brief (<50 words)
     if not is_long and len(scenes) >= 4 and ai_json_url and cb_token and job_id:

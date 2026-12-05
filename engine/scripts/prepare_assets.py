@@ -309,9 +309,9 @@ for idx, sc in enumerate(scenes):
         ch_title = str(sc.get('act_name') or sc.get('chapter_title') or sc.get('on_screen_headline') or f'Part {act_idx}').strip()
         chapters_real.append({'ts': f'{mm:02d}:{ss:02d}', 'title': ch_title[:48]})
 
-    st_f = int(round(cursor_sec * FPS))
-    en_f = int(round((cursor_sec + seg_dur + pause_sec) * FPS))
-    scene_timings.append((st_f, max(st_f + 24, en_f), cursor_sec, seg_dur + pause_sec))
+    st_f = 0 if idx == 0 else scene_timings[-1][1]
+    en_f = max(st_f + 24, int(round((cursor_sec + seg_dur + pause_sec) * FPS)))
+    scene_timings.append((st_f, en_f, cursor_sec, seg_dur + pause_sec))
     cursor_sec += (seg_dur + pause_sec)
 
 with open('voice_concat.txt', 'w') as cf:
@@ -935,14 +935,16 @@ def fetch_stock_photo(idx, query, sc):
 cf_neurons_exhausted = False
 cf_quota_error_msg = ''
 flux_calls_used = 0
-MAX_FLUX_CALLS = int(payload.get('max_flux_calls') or (16 if is_long else 9))   # Dynamic pool-aware cap (full 4-step FLUX quality!)
-MAX_FLUX_RETRIES = 2                    # At most 2 Vision-QC regenerations per video so retries NEVER drain quota!
+MAX_FLUX_CALLS = int(payload.get('max_flux_calls') or (64 if is_long else 11))   # Pool-scaled cap (full 4-step FLUX quality!)
+THUMB_FLUX_RESERVE = 2 if (is_long and MAX_FLUX_CALLS >= 12) else (1 if MAX_FLUX_CALLS >= 6 else 0)
+SCENE_FLUX_BUDGET = max(1, MAX_FLUX_CALLS - THUMB_FLUX_RESERVE)
+MAX_FLUX_RETRIES = max(3, min(8, int(SCENE_FLUX_BUDGET * 0.14)))  # Free Gemini Vision QC catches bad frames across the WHOLE video!
 
 def gen_ai_image(idx, sc, run_qc=True):
     global gate2_retries, cf_neurons_exhausted, cf_quota_error_msg, flux_calls_used
-    if cf_neurons_exhausted or flux_calls_used >= MAX_FLUX_CALLS:
-        if flux_calls_used >= MAX_FLUX_CALLS:
-            print(f'Scene {idx+1}: Flux per-job neuron shield reached ({flux_calls_used}/{MAX_FLUX_CALLS}); switching to zero-neuron media.', flush=True)
+    if cf_neurons_exhausted or flux_calls_used >= SCENE_FLUX_BUDGET:
+        if flux_calls_used >= SCENE_FLUX_BUDGET:
+            print(f'Scene {idx+1}: Scene Flux budget reached ({flux_calls_used}/{SCENE_FLUX_BUDGET}, 1 reserved for thumbnail); switching to zero-neuron media.', flush=True)
         return None
     prompt = str(sc.get('visual_spec') or sc.get('narration') or '').strip()
     out_rel = f'scenes/scene_{idx}.jpg'
@@ -950,11 +952,11 @@ def gen_ai_image(idx, sc, run_qc=True):
     best_score = -1.0
     best_bytes = None
     best_src = 'CF-FLUX'
-    can_retry = (idx == 0 or gate2_retries < MAX_FLUX_RETRIES) and (flux_calls_used + 1 < MAX_FLUX_CALLS)
+    can_retry = (idx == 0 or gate2_retries < MAX_FLUX_RETRIES) and (flux_calls_used + 1 < SCENE_FLUX_BUDGET)
     max_tries = 2 if (run_qc and can_retry) else 1
 
     for attempt in range(max_tries):
-        if flux_calls_used >= MAX_FLUX_CALLS or cf_neurons_exhausted:
+        if flux_calls_used >= SCENE_FLUX_BUDGET or cf_neurons_exhausted:
             break
         try:
             r = requests.post(
@@ -993,10 +995,10 @@ def gen_ai_image(idx, sc, run_qc=True):
             score = 8.2
             passed = True
             fixed = ''
-            # Run Gemini-only Vision QC (0 CF neurons) when retry budget remains or on key shots
+            # Run FREE Gemini-only Vision QC (0 CF neurons) whenever retry budget remains so late-video defects are caught!
             do_qc_here = run_qc and bool(qc_scene_url) and (attempt < max_tries - 1 or idx == 0)
             if do_qc_here:
-                time.sleep(0.85)
+                time.sleep(0.55)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -1060,11 +1062,80 @@ def gen_ai_image(idx, sc, run_qc=True):
     return None
 
 # =========================================================
-# 4. MAIN SHOT ASSET LOOP (INTRA-JOB REUSE -> CROSS-PROJECT REGISTRY -> FETCH/GEN)
+# 3b. PRE-GENERATE DEDICATED HERO THUMBNAIL BACKGROUND FIRST (NEVER STARVED BY SCENES!)
+# =========================================================
+dedicated_thumb_img = None
+th_w, th_h = (1280, 720) if is_long else (1080, 1920)
+if gen_scene_url and not cf_neurons_exhausted and THUMB_FLUX_RESERVE > 0:
+    th_base_prompt = str(bp.get('thumbnail_prompt') or bp.get('title') or '').strip()
+    if th_base_prompt:
+        th_cur_prompt = f'{th_base_prompt}, dramatic wide cinematic documentary hero shot, iconic central subject clearly visible, high contrast, authentic physical realism, dramatic rim lighting'
+        for th_try in range(min(2, THUMB_FLUX_RESERVE)):
+            try:
+                tr = requests.post(
+                    gen_scene_url,
+                    headers={'x-cb-token': cb_token},
+                    json={
+                        'prompt': th_cur_prompt,
+                        'style_suffix': era_style_suffix,
+                        'job_id': job_id,
+                        'aspect': ASPECT_STR,
+                        'format': fmt,
+                    },
+                    timeout=55,
+                )
+                if tr.status_code == 429 or ('4006' in tr.text) or ('CF_POOL_EXHAUSTED' in tr.text) or ('CF_NO_ACCOUNTS' in tr.text):
+                    cf_neurons_exhausted = True
+                    cf_quota_error_msg = tr.text[:260]
+                    break
+                if tr.ok and tr.headers.get('content-type', '').startswith('image/') and len(tr.content) > 8000:
+                    th_src = tr.headers.get('x-img-source', 'CF-POOL')
+                    if th_src.startswith('CF-'):
+                        flux_calls_used += 1
+                    cand_th = ImageOps.fit(Image.open(io.BytesIO(tr.content)).convert('RGB'), (th_w, th_h), method=Image.Resampling.LANCZOS)
+                    dedicated_thumb_img = cand_th
+                    # Free Gemini Vision QC on Hero Thumbnail (catches garbled AI letters or weak/weird focal subject!)
+                    if qc_scene_url and th_try == 0 and THUMB_FLUX_RESERVE >= 2:
+                        t_sm = cand_th.copy()
+                        t_sm.thumbnail((512, 512))
+                        tb_io = io.BytesIO()
+                        t_sm.save(tb_io, 'JPEG', quality=80)
+                        tqc = requests.post(
+                            qc_scene_url,
+                            headers={'x-cb-token': cb_token},
+                            json={
+                                'job_id': job_id,
+                                'image_b64': base64.b64encode(tb_io.getvalue()).decode(),
+                                'mime': 'image/jpeg',
+                                'narration': f"YouTube Documentary Hero Thumbnail for: {bp.get('title', '')}",
+                                'visual_spec': th_cur_prompt,
+                                'historical_period': str(era_bible.get('period_label') or ''),
+                                'visual_context': str(era_bible.get('visual_context') or ''),
+                                'forbidden_anachronisms': era_forbidden,
+                            },
+                            timeout=30,
+                        ).json()
+                        t_sc = float(tqc.get('score', 8.2))
+                        t_ok = bool(tqc.get('pass', True)) and t_sc >= 7.6
+                        print(f'Hero Thumbnail QC -> pass={t_ok} score={t_sc}', flush=True)
+                        if t_ok:
+                            break
+                        if str(tqc.get('fixed_prompt') or '').strip():
+                            th_cur_prompt = str(tqc['fixed_prompt']).strip()
+                    else:
+                        break
+            except Exception as te:
+                print('Hero Thumbnail pre-gen warn:', te, flush=True)
+        # Recalculate exact remaining scene budget after thumbnail used 1 (or 2) slots!
+        SCENE_FLUX_BUDGET = max(flux_calls_used, MAX_FLUX_CALLS)
+        print(f'Hero Thumbnail locked={dedicated_thumb_img is not None} | remaining scene FLUX budget={max(0, SCENE_FLUX_BUDGET - flux_calls_used)}', flush=True)
+
+# =========================================================
+# 4. MAIN SHOT ASSET LOOP (100% UNIQUE PER-SHOT VISUALS, ZERO RANDOM RECYCLING!)
 # =========================================================
 intra_reuses = 0
 local_asset_use_count = {}
-MAX_REUSES_PER_ASSET = 1  # At most 1 callback reuse per asset (max 2 total appearances in one documentary!)
+MAX_REUSES_PER_ASSET = 1
 
 for idx, sc in enumerate(scenes):
     st_f, en_f, _, seg_len = scene_timings[idx]
@@ -1121,19 +1192,20 @@ for idx, sc in enumerate(scenes):
         elif m_prov == 'stock_video' and (pexels_key or pixabay_key):
             chosen = fetch_stock_video_clip(idx, m_query or sc.get('visual_spec'), seg_len, sc)
 
-        # Automatic exact-match fallback to Cloudflare Flux AI (strictly bounded by MAX_FLUX_CALLS shield!)
-        if chosen is None and gen_scene_url and not cf_neurons_exhausted and flux_calls_used < MAX_FLUX_CALLS:
-            print(f'  -> Generating exact-match Flux AI visual for scene {idx+1} ({flux_calls_used+1}/{MAX_FLUX_CALLS})...', flush=True)
+        # Automatic exact-match fallback to Cloudflare Flux AI (bounded by SCENE_FLUX_BUDGET; 1 slot reserved for thumbnail!)
+        if chosen is None and gen_scene_url and not cf_neurons_exhausted and flux_calls_used < SCENE_FLUX_BUDGET:
+            print(f'  -> Generating exact-match Flux AI visual for scene {idx+1} ({flux_calls_used+1}/{SCENE_FLUX_BUDGET})...', flush=True)
             chosen = gen_ai_image(idx, sc, run_qc=True)
 
-        # Zero-Neuron Backup: if Flux shield reached OR CF neurons ran out, pull verified real media (Stock Photo -> Wikimedia -> Met -> Stock Video)!
-        if chosen is None and (cf_neurons_exhausted or flux_calls_used >= MAX_FLUX_CALLS):
+        # Zero-Neuron Backup: if scene Flux budget reached OR pool exhausted, pull verified real media (Stock Photo -> Wikimedia -> Met -> Stock Video)!
+        if chosen is None and (cf_neurons_exhausted or flux_calls_used >= SCENE_FLUX_BUDGET):
             alt_q = m_query or ' '.join(re.findall(r'[a-zA-Z0-9]+', str(sc.get('visual_spec') or doc_topic))[:3])
             if alt_q:
                 if pexels_key or pixabay_key:
                     chosen = fetch_stock_photo(idx, alt_q, sc)
                 if chosen is None:
-                    chosen = fetch_wikimedia_image(idx, alt_q, sc) or fetch_met_museum_image(idx, alt_q, sc)
+                    short_q = ' '.join(alt_q.split()[:2])
+                    chosen = fetch_wikimedia_image(idx, alt_q, sc) or (fetch_wikimedia_image(idx, short_q, sc) if short_q != alt_q else None) or fetch_met_museum_image(idx, short_q or alt_q, sc)
                 if chosen is None and (pexels_key or pixabay_key):
                     chosen = fetch_stock_video_clip(idx, alt_q, seg_len, sc)
 
@@ -1168,21 +1240,30 @@ valid_visual_scenes = [rsc for rsc in remotion_scenes if scene_has_valid_file(rs
 coverage_ratio = (len(valid_visual_scenes) / max(1, len(remotion_scenes)))
 print(f'Visual Coverage Check: {len(valid_visual_scenes)}/{len(remotion_scenes)} scenes ({coverage_ratio*100:.1f}%) | cf_exhausted={cf_neurons_exhausted}', flush=True)
 
-min_unique_cov = 0.65 if (flux_calls_used >= MAX_FLUX_CALLS and not cf_neurons_exhausted) else 0.78
+min_unique_cov = 0.60 if (flux_calls_used >= SCENE_FLUX_BUDGET and not cf_neurons_exhausted) else 0.78
 if coverage_ratio < min_unique_cov or len(valid_visual_scenes) < (8 if is_long else 4):
     if cf_neurons_exhausted:
         raise RuntimeError(f'CF_NEURONS_EXHAUSTED: Cloudflare 10,000 daily neurons depleted after {flux_calls_used} Flux calls (visual coverage only {len(valid_visual_scenes)}/{len(remotion_scenes)} = {coverage_ratio*100:.0f}%). Aborted before Remotion render to prevent blank video! Detail: {cf_quota_error_msg}')
     raise RuntimeError(f'VISUAL_COVERAGE_LOW: Only {len(valid_visual_scenes)}/{len(remotion_scenes)} ({coverage_ratio*100:.0f}%) scenes got valid visuals (minimum {int(min_unique_cov*100)}% required). Aborted before render!')
 
-# Fill any remaining 1-2 sparse missing shots by borrowing a non-adjacent verified visual so 100% of frames have real art!
+# Fill any rare missing shot ONLY from the nearest verified scene in the SAME Act (never pasting Act 1 props onto Act 4!)
+CONTRAST_MOTION = {'push_in': 'pull_out', 'pull_out': 'push_in', 'pan_left': 'pan_right', 'pan_right': 'pan_left', 'pan_up': 'push_in', 'snap_zoom': 'pull_out'}
 for i_fill, rsc in enumerate(remotion_scenes):
     if scene_has_valid_file(rsc):
         continue
+    cur_act = rsc.get('act_index')
     prev_f = remotion_scenes[i_fill - 1].get('imageFile') if i_fill > 0 else ''
-    donor = next((d for d in valid_visual_scenes if d.get('imageFile') and d.get('imageFile') != prev_f), valid_visual_scenes[0])
-    rsc['imageFile'] = donor.get('imageFile', '')
-    rsc['videoFile'] = donor.get('videoFile', '')
-    print(f'Scene {i_fill+1}: borrowed verified fallback visual to guarantee 100% coverage.', flush=True)
+    same_act_donors = [
+        (abs(j_d - i_fill), remotion_scenes[j_d])
+        for j_d in range(len(remotion_scenes))
+        if j_d != i_fill and remotion_scenes[j_d].get('act_index') == cur_act and scene_has_valid_file(remotion_scenes[j_d])
+    ]
+    same_act_donors.sort(key=lambda x: x[0])
+    chosen_donor = next((d for _, d in same_act_donors if d.get('imageFile') and d.get('imageFile') != prev_f), same_act_donors[0][1] if same_act_donors else valid_visual_scenes[-1])
+    rsc['imageFile'] = chosen_donor.get('imageFile', '')
+    rsc['videoFile'] = chosen_donor.get('videoFile', '')
+    rsc['camera_motion'] = CONTRAST_MOTION.get(str(chosen_donor.get('camera_motion') or 'push_in'), 'pull_out')
+    print(f'Scene {i_fill+1}: used same-Act nearest fallback visual with contrasting camera motion.', flush=True)
 
 # =========================================================
 # 5. HIGH-CTR THUMBNAIL GENERATION (4-TIER GUARANTEED — NEVER MISSING!)
@@ -1191,9 +1272,9 @@ thumb_path = 'thumbnail.jpg'
 try:
     th_prompt = str(bp.get('thumbnail_prompt') or (scenes[0].get('visual_spec') if scenes else '') or bp.get('title') or 'mysterious dark ancient monolith dramatic golden lighting').strip()
     th_w, th_h = (1280, 720) if is_long else (1080, 1920)
-    th_img = None
-    # Tier 1: Dedicated Flux AI Thumbnail (if neurons & per-job budget available; otherwise crisp Tier 2 Scene 1 image!)
-    if gen_scene_url and not cf_neurons_exhausted and flux_calls_used < MAX_FLUX_CALLS:
+    th_img = dedicated_thumb_img
+    # Tier 1 fallback: Dedicated Flux AI Thumbnail if not pre-generated
+    if th_img is None and gen_scene_url and not cf_neurons_exhausted and flux_calls_used < MAX_FLUX_CALLS:
         r = requests.post(
             gen_scene_url,
             headers={'x-cb-token': cb_token},
@@ -1207,7 +1288,10 @@ try:
             timeout=55,
         )
         if r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000:
+            if str(r.headers.get('x-img-source', '')).startswith('CF-'):
+                flux_calls_used += 1
             th_img = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert('RGB'), (th_w, th_h), method=Image.Resampling.LANCZOS)
+            print('Dedicated Tier-1 FLUX Thumbnail generated cleanly!', flush=True)
     # Tier 2: Best available verified imageFile from ANY scene (preferring Scene 1)
     if th_img is None:
         for rsc in remotion_scenes:

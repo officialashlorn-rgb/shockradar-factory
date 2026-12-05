@@ -1,4 +1,4 @@
-name: Beyond Known YouTube Studio Factory v1.4.9
+name: Beyond Known YouTube Studio Factory v1.5.2
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   build-youtube-video:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -91,7 +91,13 @@ jobs:
               tail = ''
               if os.path.exists('step_error.log'):
                   lines = [ln.strip() for ln in open('step_error.log', errors='ignore').read().splitlines() if ln.strip()]
-                  tail = ' | '.join(lines[-6:])[-460:]
+                  err_markers = ('RuntimeError:', 'BLUEPRINT_VALIDATION_FAILED:', 'TECH_QC_FAILED:', 'CF_NEURONS_EXHAUSTED:', 'CF_POOL_EXHAUSTED:', 'VISUAL_COVERAGE_LOW:', 'AI_JSON_FAILED', 'Error:')
+                  key_lines = [ln for ln in lines if any(m in ln for m in err_markers) and not ln.startswith('raise ')]
+                  if key_lines:
+                      tail = key_lines[-1][:440]
+                  else:
+                      clean_ln = [ln for ln in lines if not ln.startswith(('File "', '~~~', 'Traceback'))]
+                      tail = ' | '.join(clean_ln[-4:])[-440:]
               err = f"{step_name} FAILED -> {tail or 'Check GitHub Actions log'}"
           else:
               try:

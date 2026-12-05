@@ -62,8 +62,8 @@ CRITICAL FLUX PROMPT RULE FOR visual_spec: Describe ONLY pure physical scenes, p
 
 THUMBNAIL_RULES = """THUMBNAIL QUALITY RULES:
 - Communicate ONE central curiosity gap that complements the title (NEVER repeat the title verbatim).
-- thumbnail_headline: STRICTLY 2 to 4 natural, punchy English words (e.g., "THE SILK HEIST", "DESERT FEEDS JUNGLE" — NEVER stiff/clunky AI phrasing!).
-- thumbnail_prompt: ONE unmistakable visual focal point readable on a tiny phone screen, strong contrast, authentic physical textures and natural dramatic lighting (NO neon sci-fi glow, NO generic clutter, never claim an uncertain reconstruction is a verified artifact, NEVER write "no text" or "zero text")."""
+- thumbnail_headline: STRICTLY 2 to 4 natural, punchy English words (e.g., "TRAPPED IN ICE", "DESERT FEEDS JUNGLE" — NEVER stiff/clunky AI phrasing!).
+- thumbnail_prompt: MUST depict an unmistakable WIDE or MEDIUM HERO SCENE of the main subject itself (e.g., two wooden warships locked in jagged polar sea ice, or a colossal ancient harbor pier in stormy waves — NEVER a tiny close-up of a bell, pocket watch, coin, or obscure minor prop!). Strong contrast, authentic physical textures, dramatic cinematic lighting, readable on a tiny phone screen (NO neon sci-fi glow, NEVER write "no text" or "zero text")."""
 
 # =========================================================
 # PATH A: STANDALONE VIRAL SHORT (9:16) — SCRIPT-FIRST & SAVE-FIRST -> 9-10 FAST CUTS!
@@ -212,7 +212,7 @@ if not is_long:
         '- PRESERVE EVERY WORD of master_narration in exact order without adding filler or repeating sentences! Split ONLY at natural clause or sentence boundaries.\n'
         '- SCENE 1 (00:00) MUST depict hook_visual_00s directly (the exact concrete shock promised by the title!).\n'
         '- LITERAL VISUAL MATCH on EVERY cut: match visual_spec strictly to the exact nouns/setting spoken in THAT cut and the period/context rules.\n'
-        '- NO GENERIC HYPE TOP BANNERS: Leave on_screen_headline empty "" on at least 8 of 10 cuts! ONLY put scene1_context_tag on Scene 1 (and optionally 1 verified stat_callout).\n'
+        '- CLEAN FULL-SCREEN FRAME (ZERO ON-SCREEN TITLES): Set visual_component="cinematic", on_screen_headline="", and stat_value="" on EVERY cut! Let visuals and karaoke captions carry 100% of the screen.\n'
         '- Vary camera_motion and keep pause_after_ms between 40 and 95 (0 on final scene).\n'
         + MEDIA_ROUTING_RULES
     )
@@ -227,13 +227,37 @@ if not is_long:
     print('[Short Step 2/2] Segmenting saved master script into 9-10 fast visual cuts...', flush=True)
     seg_res = call_ai(sys_sseg, prompt_sseg, SHORT_SEG_SCHEMA, 0.55, 4096)
     sc_out = seg_res.get('scenes') or []
+    # Clean Short cuts: merge any 1-word micro-fragments and cap cleanly at 12 cuts, zero on-screen titles!
+    cleaned_short = []
+    for sc in sc_out:
+        if not isinstance(sc, dict):
+            continue
+        nar_s = ' '.join(str(sc.get('narration') or '').split()).strip()
+        if not nar_s:
+            continue
+        if (len(nar_s) < 6 or len(nar_s.split()) < 2) and cleaned_short:
+            cleaned_short[-1]['narration'] = (cleaned_short[-1]['narration'] + ' ' + nar_s).strip()
+            continue
+        sc['narration'] = nar_s
+        sc['visual_component'] = 'cinematic'
+        sc['chapter_label'] = ''
+        sc['chapter_title'] = ''
+        sc['on_screen_headline'] = ''
+        sc['stat_value'] = ''
+        cleaned_short.append(sc)
+    while len(cleaned_short) > 12:
+        # Merge the pair of adjacent scenes with the smallest combined word count
+        best_j = min(range(len(cleaned_short) - 1), key=lambda j: len(cleaned_short[j]['narration'].split()) + len(cleaned_short[j+1]['narration'].split()))
+        cleaned_short[best_j]['narration'] = (cleaned_short[best_j]['narration'] + ' ' + cleaned_short[best_j+1]['narration']).strip()
+        cleaned_short.pop(best_j + 1)
+    sc_out = cleaned_short
     for i, sc in enumerate(sc_out):
         sc['scene_index'] = i + 1
         sc['historical_period'] = sm.get('historical_period', '')
         sc['visual_context'] = sm.get('visual_context', '')
         sc['forbidden_elements'] = sm.get('forbidden_elements', '')
-        sc.setdefault('asset_key', '')
-        sc.setdefault('reuse_asset_key', '')
+        sc['asset_key'] = ''
+        sc['reuse_asset_key'] = ''
 
     bp_short = {
         'schema_version': '2.0',
@@ -375,10 +399,10 @@ sys_master = (
     'MASTER STORYTELLING LAWS:\n'
     '1. AGGRESSIVE HOOK WITHOUT SPOILING THE PAYOFF: Draft 3 scroll-stopping hook_candidates (<=15 words each). Pick the sharpest as selected_hook. NEVER start with an obscure proper noun or textbook date ("In 552 AD..."). Do NOT spoil the whole answer in the first 10 seconds — open a burning question!\n'
     '2. CONTENT-DRIVEN NATURAL RUNTIME (ZERO PADDING!): Let the genuine depth of the story dictate its exact length — typically 4.5 to 7 tight, electric minutes (~720 to 1,050 words total across 4 crisp Acts). NEVER stretch or pad to hit 8-10 minutes! Only go longer if there are genuinely distinct, non-repetitive twists.\n'
-    '3. SHOW, DO NOT LECTURE: Use concrete sensory details, human stakes, and BUT / THEREFORE causal momentum. Mix vivid narrative sentences with short 4-to-7-word punchlines.\n'
+    '3. SHOW, DO NOT LECTURE: Use concrete sensory details, human stakes, and BUT / THEREFORE causal momentum. Write crisp, visual sentences (~11-18 words each) mixed with short 5-to-8-word punchlines so every sentence drives a fresh visual cut!\n'
     '4. ZERO REPETITION & ZERO ACADEMIC BOILERPLATE: NEVER repeat any fact or threat twice! STRICTLY FORBIDDEN to overuse robotic templates like "Scholars debate...", "Surviving historical accounts report...", "Historical records show...", or "One hypothesis suggests..." (express uncertainty naturally like a real filmmaker, NEVER mechanically!).\n'
     '5. FACTUAL RIGOR: Never invent fake percentages or fake statistics. Separate proven evidence from legend naturally.\n'
-    '6. PACKAGING: title MUST be 32-52 chars (clean documentary authority, mobile-safe, ZERO "Part 1/2/3", 0 or at most 1 tasteful emoji ONLY if it truly fits). description_intro: 3 compelling sentences with 1-2 contextual emojis. pinned_comment: 1 sharp debate question with 1 emoji.\n'
+    '6. PACKAGING: title MUST be 32-52 chars (clean documentary authority, mobile-safe, ZERO "Part 1/2/3", STRICTLY ZERO emojis in Long-Form titles!). description_intro: 3 compelling sentences with 1-2 contextual emojis. pinned_comment: 1 sharp debate question with 1 emoji.\n'
     + THUMBNAIL_RULES
 )
 
@@ -443,26 +467,35 @@ sys_seg = (
     'You are an Emmy-caliber Documentary Visual Director & Editor for "Beyond Known Fact".\n'
     'YOUR TASK: Segment the ALREADY-WRITTEN Act script below into vivid, meaningful visual shots.\n'
     'STRICT SEGMENTATION & VISUAL LAWS:\n'
-    '1. ZERO MID-PHRASE SLICING: EVERY shot narration MUST consist of 1 to 2 COMPLETE sentences ending in proper punctuation (. ! ?). STRICTLY FORBIDDEN to split one sentence into 5-word stuttering fragments!\n'
+    '1. ZERO MID-PHRASE SLICING: EVERY shot narration MUST be 1 crisp COMPLETE sentence (or 2 very short punchy sentences) ending in proper punctuation (. ! ?). STRICTLY FORBIDDEN to break a sentence mid-phrase without terminal punctuation!\n'
     '2. FAITHFUL TO SAVED SCRIPT: Preserve the Act script words faithfully in exact sequence — DO NOT rewrite, repeat, or pad!\n'
-    '3. MEANINGFUL VISUAL SHIFTS: Aim for ~28 to 44 words per shot (~11-16s of smooth documentary camera motion), changing shot whenever the concept, location, or dramatic beat shifts.\n'
-    '4. CHAPTER CARDS: Act 1 Shot 1 (00:00) MUST ALWAYS be visual_component="cinematic" (NEVER chapter_card at 00:00!). ONLY the FIRST shot of Act 2, Act 3, Act 4 (etc.) MUST have visual_component="chapter_card" with chapter_label="CHAPTER N" and chapter_title/on_screen_headline set to the short chapter headline.\n'
-    '5. CLEAN CINEMATIC FRAME (ZERO POWERPOINT CLUTTER): On routine "cinematic" shots, leave on_screen_headline="" and stat_value="" EMPTY! Only add a brief 2-4 word place/year tag on at most 1 establishing shot per Act. ONLY use stat_callout for a REAL verified number EXPLICITLY SPOKEN in THAT exact shot narration (NEVER invent "100%" or counts!). ONLY use quote_card for a real quote >= 6 words with real attribution.\n'
-    '6. PERIOD & SCALE ACCURACY: Every visual_spec MUST explicitly state the exact period, authentic clothing/materials, and accurate physical scale/count (e.g., if narration says two monks, show TWO robed monks; if tiny eggs, show tiny millimeter-scale specks!).\n'
+    '3. HIGH-RETENTION FAST-CUT DOCUMENTARY PACING (~5.5-7s PER SHOT): Split EVERY SINGLE SENTENCE into its own dedicated shot (~12 to 19 words per shot = ~5.5 to 7 seconds!). NEVER lump 2 long sentences into one slow 15-second shot! Target ~38-46 shots for a 4.5-min doc and ~55-68 shots for a 6-7 min doc.\n'
+    '4. ZERO ON-SCREEN TITLES OR CARDS: ALWAYS set visual_component="cinematic", chapter_label="", chapter_title="", on_screen_headline="", and stat_value="" on EVERY SINGLE SHOT! Never generate chapter title cards, stat boxes, or top-left labels (YouTube timeline chapters are handled automatically via timestamps).\n'
+    '5. 100% UNIQUE PER-SHOT VISUALS (ZERO RECYCLING): ALWAYS leave reuse_asset_key="" empty! Every shot MUST have its own fresh, literal visual_spec matching the EXACT action, people, location, and scale spoken in THAT sentence (vary angles: wide establishing, medium action, tactile close-up, atmospheric silhouette).\n'
+    '6. PERIOD, ANATOMY & ETHNIC/CULTURAL ACCURACY: Explicitly specify exact historical era, authentic clothing, real local species (never bizarre hybrid animals!), authentic regional/ethnic appearance when depicting real peoples (e.g. Inuit hunters, Victorian sailors), and exact object scale.\n'
     + MEDIA_ROUTING_RULES
 )
 
 all_scenes = []
 known_asset_keys = []
+max_flux_avail = int(payload.get('max_flux_calls') or 60)
+# Target ~10 shots/min (~15w/shot), smoothly bounded by pool capacity so EVERY shot gets a unique visual!
+pool_shot_cap = min(70, max(32, int((max_flux_avail - 2) * 1.12)))
+act_word_counts = [max(20, len(' '.join(str(a.get('full_narration') or '').split()).split())) for a in acts_scripts]
+raw_targets = [max(7, min(18, int(round(wc / 15.0)))) for wc in act_word_counts]
+if sum(raw_targets) > pool_shot_cap and sum(raw_targets) > 0:
+    scale_f = pool_shot_cap / float(sum(raw_targets))
+    act_targets = [max(6, int(round(t * scale_f))) for t in raw_targets]
+else:
+    act_targets = raw_targets
+print(f'[Long Step 2/2] Fast-cut target across {len(acts_scripts)} Acts: {act_targets} (total={sum(act_targets)}, pool_flux={max_flux_avail})', flush=True)
 
 for a_idx, asc in enumerate(acts_scripts):
     act_num = a_idx + 1
     act_name = str(asc.get('act_name') or f'Chapter {act_num}').strip()
-    ch_head = str(asc.get('chapter_headline') or act_name).strip()
     act_text = ' '.join(str(asc.get('full_narration') or '').split()).strip()
-    act_wc = max(20, len(act_text.split()))
-    ideal_shots = max(4, min(7, int(round(act_wc / 36.0))))
-    avail_reuse = ', '.join(known_asset_keys[-8:]) if known_asset_keys else 'NONE YET'
+    act_wc = act_word_counts[a_idx]
+    ideal_shots = act_targets[a_idx]
     recent_specs = ' | '.join(str(s.get('visual_spec', ''))[:60] for s in all_scenes[-3:])
 
     prompt_seg = (
@@ -470,45 +503,56 @@ for a_idx, asc in enumerate(acts_scripts):
         f"PERIOD: {era_period}\n"
         f"ALLOWED VISUAL CONTEXT: {era_vis_ctx}\n"
         f"STRICTLY FORBIDDEN ELEMENTS: {era_forbidden}\n"
-        f"ACT {act_num}/{len(acts_scripts)}: {act_name} | CHAPTER HEADLINE: {ch_head}\n"
-        f"{'SHOT 1 (00:00) REQUIRED VISUAL: ' + str(master_doc.get('hook_visual_00s') or '') if act_num == 1 else 'SHOT 1 MUST BE visual_component=chapter_card, chapter_label=CHAPTER ' + str(act_num) + ', on_screen_headline=' + ch_head}\n"
-        f"ALREADY CREATED asset_keys FOR RARE CALLBACK (<=1 per Act, NEVER back-to-back): {avail_reuse}\n"
+        f"ACT {act_num}/{len(acts_scripts)}: {act_name}\n"
+        f"{'SHOT 1 (00:00) REQUIRED VISUAL: ' + str(master_doc.get('hook_visual_00s') or '') if act_num == 1 else 'OPEN DIRECTLY WITH VIVID FULL-SCREEN VISUAL (NO chapter_card, NO on_screen_headline!)'}\n"
         f"RECENT VISUALS (DO NOT REPEAT): {recent_specs or 'None'}\n\n"
-        f"SAVED ACT {act_num} NARRATION (~{act_wc} words -> split cleanly into ~{ideal_shots} complete-sentence shots):\n"
+        f"SAVED ACT {act_num} NARRATION (~{act_wc} words -> MUST split into EXACTLY ~{ideal_shots} crisp 1-sentence shots, ~12-19 words each):\n"
         f"\"\"\"{act_text}\"\"\"\n\n"
-        f"Visual Mix: ~40-50% real verified media (met_museum_image for artifacts/art/coins/textiles OR wikimedia_image for real sites/ruins/nature/science/maps OR stock_video/nasa_video where relevant), ~40-50% ai_image (pure physical period-accurate photography, ZERO 'no text' words!), plus 1 tasteful non-adjacent callback via reuse_asset_key when appropriate.\n"
-        f"Vary camera_motion (push_in|pull_out|pan_left|pan_right|pan_up|snap_zoom) and transition (fade|cut|whip_pan|slide_up|zoom_punch). Use sfx_cue='silence' on ~60% of routine cuts."
+        f"Visual Mix: ~20-30% real verified media (met_museum_image or wikimedia_image or stock_video/nasa_video ONLY when exact real match exists), ~70-80% ai_image (pure physical period-accurate photography with varied angles: wide, medium, tactile close-up, low-angle, ZERO 'no text' words!).\n"
+        f"MANDATORY: visual_component='cinematic', on_screen_headline='', stat_value='', chapter_label='', reuse_asset_key='' on EVERY shot!\n"
+        f"Vary camera_motion (push_in|pull_out|pan_left|pan_right|pan_up|snap_zoom) and transition (fade|cut|whip_pan|slide_up|zoom_punch). Use sfx_cue='silence' on ~70% of routine cuts."
     )
     print(f'[Long Step 2/2] Segmenting saved Act {act_num}/{len(acts_scripts)} ({act_wc}w -> ~{ideal_shots} shots)...', flush=True)
-    seg_res = call_ai(sys_seg, prompt_seg, ACT_SEGMENT_SCHEMA, 0.55, 6144)
+    seg_res = call_ai(sys_seg, prompt_seg, ACT_SEGMENT_SCHEMA, 0.55, 8192)
     act_shots = seg_res.get('scenes') or []
 
-    # Deterministic safety guarantee: Act 1 Shot 1 (00:00) is NEVER a chapter card; Act 2..N ALWAYS start with Chapter Card!
-    if act_num == 1 and act_shots:
-        act_shots[0]['visual_component'] = 'cinematic'
-        act_shots[0]['chapter_label'] = ''
-        act_shots[0]['chapter_title'] = ''
-    elif act_num >= 2 and act_shots:
-        act_shots[0]['visual_component'] = 'chapter_card'
-        act_shots[0]['chapter_label'] = f'CHAPTER {act_num}'
-        act_shots[0]['chapter_title'] = ch_head[:44]
-        if not str(act_shots[0].get('on_screen_headline') or '').strip():
-            act_shots[0]['on_screen_headline'] = ch_head[:44]
+    # Enforce fast-cut pacing: if LLM lazily merged sentences into too few shots, run 1 targeted re-segmentation!
+    min_ok_shots = max(6, int(ideal_shots * 0.75))
+    if len(act_shots) < min_ok_shots:
+        print(f'  -> Act {act_num} returned only {len(act_shots)} shots (target ~{ideal_shots}); enforcing 1-sentence-per-shot re-split...', flush=True)
+        retry_p = (
+            prompt_seg +
+            f"\n\nCRITICAL PACING FIX: Your previous output had only {len(act_shots)} slow shots for {act_wc} words. "
+            f"Split EVERY individual sentence into its own shot so this Act has {ideal_shots} to {ideal_shots + 2} shots (~12-18 words each), each with a distinct fresh visual_spec!"
+        )
+        try:
+            seg_res2 = call_ai(sys_seg, retry_p, ACT_SEGMENT_SCHEMA, 0.45, 8192)
+            cand_shots = seg_res2.get('scenes') or []
+            if len(cand_shots) > len(act_shots):
+                act_shots = cand_shots
+                print(f'  -> Re-split succeeded: {len(act_shots)} fast-cut shots for Act {act_num}!', flush=True)
+        except Exception as re_e:
+            print(f'  -> Re-split warn: {re_e}', flush=True)
 
     for sc in act_shots:
         sc['act_index'] = act_num
         sc['act_name'] = act_name
+        # Clean full-screen visuals: strip ALL on-screen titles/cards/stat overlays!
+        sc['visual_component'] = 'cinematic'
+        sc['chapter_label'] = ''
+        sc['chapter_title'] = ''
+        sc['on_screen_headline'] = ''
+        sc['stat_value'] = ''
+        sc['reuse_asset_key'] = ''
         sc['historical_period'] = era_period
         sc['visual_context'] = era_vis_ctx
         sc['forbidden_elements'] = era_forbidden
         ak = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('asset_key') or '').lower()).strip('_')
-        rk = re.sub(r'[^a-z0-9_]+', '_', str(sc.get('reuse_asset_key') or '').lower()).strip('_')
         sc['asset_key'] = ak
-        sc['reuse_asset_key'] = rk if (rk and rk in known_asset_keys) else ''
-        if ak and ak not in known_asset_keys and not sc['reuse_asset_key']:
+        if ak and ak not in known_asset_keys:
             known_asset_keys.append(ak)
         all_scenes.append(sc)
-    time.sleep(1.0)
+    time.sleep(0.8)
 
 for idx, sc in enumerate(all_scenes):
     sc['scene_index'] = idx + 1
@@ -516,7 +560,7 @@ for idx, sc in enumerate(all_scenes):
 expanded = {
     'schema_version': '2.0',
     'target_format': 'long',
-    'title': master_doc.get('title') or 'Beyond Known Documentary',
+    'title': re.sub(r'[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f]+', '', str(master_doc.get('title') or 'Beyond Known Documentary')).strip(),
     'alt_titles': master_doc.get('alt_titles') or [],
     'thumbnail_headline': master_doc.get('thumbnail_headline') or '',
     'thumbnail_prompt': master_doc.get('thumbnail_prompt') or '',

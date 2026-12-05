@@ -32,23 +32,32 @@ def run_qc(video_path='output.mp4'):
     if mean_db < -42.0 or mean_db > -4.0:
         issues.append(f'Audio level out of range: {mean_db} dB')
 
-    bd = subprocess.run(['ffmpeg', '-i', video_path, '-vf', 'blackdetect=d=0.8:pix_th=0.10', '-an', '-f', 'null', '-'], capture_output=True, text=True)
-    bhits = re.findall(r'black_duration:([0-9.]+)', bd.stderr or '')
+    bd = subprocess.run(['ffmpeg', '-i', video_path, '-vf', 'blackdetect=d=0.45:pix_th=0.08', '-an', '-f', 'null', '-'], capture_output=True, text=True)
+    bhits = [float(x) for x in re.findall(r'black_duration:([0-9.]+)', bd.stderr or '')]
     info['black_segments'] = len(bhits)
+    if any(b >= 0.50 for b in bhits):
+        issues.append(f'BLACK_FRAMES_DETECTED: {len(bhits)} black segment(s), max={max(bhits):.2f}s')
 
-    # Verify props.json visual coverage so a blank/dark-blue render can NEVER pass QC
+    # Verify props.json visual coverage + ZERO frame gaps so a blank or flashing render can NEVER pass QC
     if os.path.exists('engine/public/props.json'):
         try:
             prp = json.load(open('engine/public/props.json', encoding='utf-8'))
             sc_list = prp.get('scenes') or []
             vis_ok = sum(1 for s in sc_list if (s.get('imageFile') and os.path.exists(os.path.join('engine/public', s['imageFile']))) or (s.get('videoFile') and os.path.exists(os.path.join('engine/public', s['videoFile']))))
             info['visual_coverage'] = f'{vis_ok}/{len(sc_list)}'
-            if sc_list and (vis_ok / len(sc_list)) < 0.85:
+            if sc_list and (vis_ok / len(sc_list)) < 0.95:
                 issues.append(f'VISUAL_COVERAGE_LOW: only {vis_ok}/{len(sc_list)} scenes have visuals')
+            frame_gaps = 0
+            for i_g in range(1, len(sc_list)):
+                if int(sc_list[i_g].get('startFrame', 0)) > int(sc_list[i_g - 1].get('endFrame', 0)):
+                    frame_gaps += 1
+            info['frame_gaps'] = frame_gaps
+            if frame_gaps > 0:
+                issues.append(f'FRAME_GAPS_DETECTED: {frame_gaps} gap(s) between scenes')
         except Exception:
             pass
 
-    info['has_thumbnail'] = os.path.exists('thumbnail.jpg') and os.path.getsize('thumbnail.jpg') > 5000
+    info['has_thumbnail'] = os.path.exists('thumbnail.jpg') and os.path.getsize('thumbnail.jpg') > 8000
     if not info['has_thumbnail']:
         issues.append('thumbnail.jpg missing or corrupt')
 
