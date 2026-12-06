@@ -282,7 +282,7 @@ for idx, sc in enumerate(scenes):
         else:
             subprocess.run(['ffmpeg', '-y', '-i', raw_mp3, '-ar', '44100', '-ac', '2', wav_out], check=True)
     else:
-        subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-t', f'{target_d:.2f}', '-i', 'anullsrc=r=44100:cl=stereo', wav_out], check=True)
+        raise RuntimeError(f'TTS_FAILED_SCENE_{idx+1}: All 5 Edge-TTS female voices failed; aborted to prevent dead-silence segment!')
 
     seg_dur = probe_dur(wav_out, target_d)
     default_pause = 220 if is_long else 55
@@ -1069,7 +1069,7 @@ th_w, th_h = (1280, 720) if is_long else (1080, 1920)
 if gen_scene_url and not cf_neurons_exhausted and THUMB_FLUX_RESERVE > 0:
     th_base_prompt = str(bp.get('thumbnail_prompt') or bp.get('title') or '').strip()
     if th_base_prompt:
-        th_cur_prompt = f'{th_base_prompt}, dramatic wide cinematic documentary hero shot, iconic central subject clearly visible, high contrast, authentic physical realism, dramatic rim lighting'
+        th_cur_prompt = f'{th_base_prompt}, dramatic wide cinematic documentary hero shot, main focal subject positioned in upper-right and center-right with darker atmospheric negative space in bottom-left for clean framing, high contrast, authentic physical realism, dramatic rim lighting'
         for th_try in range(min(2, THUMB_FLUX_RESERVE)):
             try:
                 tr = requests.post(

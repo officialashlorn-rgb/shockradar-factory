@@ -32,11 +32,16 @@ def run_qc(video_path='output.mp4'):
     if mean_db < -42.0 or mean_db > -4.0:
         issues.append(f'Audio level out of range: {mean_db} dB')
 
-    bd = subprocess.run(['ffmpeg', '-i', video_path, '-vf', 'blackdetect=d=0.45:pix_th=0.08', '-an', '-f', 'null', '-'], capture_output=True, text=True)
+    bd = subprocess.run(['ffmpeg', '-i', video_path, '-vf', 'blackdetect=d=0.25:pix_th=0.08', '-an', '-f', 'null', '-'], capture_output=True, text=True)
     bhits = [float(x) for x in re.findall(r'black_duration:([0-9.]+)', bd.stderr or '')]
     info['black_segments'] = len(bhits)
-    if any(b >= 0.50 for b in bhits):
+    if any(b >= 0.30 for b in bhits):
         issues.append(f'BLACK_FRAMES_DETECTED: {len(bhits)} black segment(s), max={max(bhits):.2f}s')
+    sd = subprocess.run(['ffmpeg', '-i', video_path, '-af', 'silencedetect=noise=-42dB:d=1.4', '-vn', '-f', 'null', '-'], capture_output=True, text=True)
+    shits = [float(x) for x in re.findall(r'silence_duration:\s*([0-9.]+)', sd.stderr or '')]
+    info['long_silences'] = len(shits)
+    if any(s >= 1.80 for s in shits):
+        issues.append(f'DEAD_SILENCE_DETECTED: {len(shits)} silent gap(s), max={max(shits):.2f}s')
 
     # Verify props.json visual coverage + ZERO frame gaps so a blank or flashing render can NEVER pass QC
     if os.path.exists('engine/public/props.json'):

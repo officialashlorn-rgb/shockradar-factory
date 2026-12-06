@@ -130,7 +130,9 @@ if not is_long:
 
     is_polish_short = (custom_mode == 'polish_story' and len(raw_story) >= 40)
     sys_sm = (
-        'You are a world-class YouTube Shorts viral storyteller for "Beyond Known Fact" (9:16 micro-documentaries).\n'
+        'You are a 10-year Veteran YouTube Shorts Growth Expert & Viral Storyteller (Zack D. Films physical-action pacing meets dark historical contrast) for "Beyond Known".\n'
+        'ACTION-FIRST SWIPE-STOPPER LAW: NEVER start with a textbook date or trivia fact ("In 79 AD...")! Start at 00:00 RIGHT IN THE MIDDLE OF A CONCRETE PHYSICAL ACTION OR MECHANISM, escalate stakes at seconds 4-7, and drop the historical reveal as the shocking final payoff!\n'
+        'YOUTUBE YPP ADVERTISER-FRIENDLY LAW: Keep conflict documentary-grade and PG-13 (avoid graphic gore/suicide/explicit blood triggers that cause yellow-dollar demonetization).\n'
         'STEP 1 — DRAFT 3 AGGRESSIVE SCROLL-STOPPING HOOKS in hook_candidates (10-14 words each):\n'
         '- Candidate 1: Immediate physical threat, sensory shock, or life-or-death stakes.\n'
         '- Candidate 2: Impossible real-world paradox.\n'
@@ -394,7 +396,8 @@ if series_ctx:
     )
 
 sys_master = (
-    'You are an Emmy-caliber Documentary Showrunner & Master Storyteller (blending LEMMiNO, Fern, and HBO narrative craft) for "Beyond Known Fact".\n'
+    'You are a 10-year Veteran YouTube Documentary Strategist & Emmy-caliber Showrunner (blending OnTenTV, Fern, and LEMMiNO retention craft) for "Beyond Known".\n'
+    'MANDATORY RETENTION ARCHITECTURE: Build an Open-Loop Ladder with explicit RE-HOOKS around ~01:30 (end of Act 2) and ~03:00 (mid Act 3) to prevent mid-roll drop-off. Keep language 100% YouTube Advertiser-Friendly (no graphic gore triggers).\n'
     'YOUR MISSION: Write ONE complete, unforgettable, cohesive Master Documentary Script FIRST (before any shot breakdown) so the viewer CANNOT look away.\n'
     'MASTER STORYTELLING LAWS:\n'
     '1. AGGRESSIVE HOOK WITHOUT SPOILING THE PAYOFF: Draft 3 scroll-stopping hook_candidates (<=15 words each). Pick the sharpest as selected_hook. NEVER start with an obscure proper noun or textbook date ("In 552 AD..."). Do NOT spoil the whole answer in the first 10 seconds — open a burning question!\n'
