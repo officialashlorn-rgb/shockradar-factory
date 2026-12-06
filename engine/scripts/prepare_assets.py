@@ -145,6 +145,8 @@ PHONETIC_FIXES = [
     (r'\bBCE\b', 'B C E'),
     (r'\bBC\b', 'B C'),
     (r'\bAD\b', 'A D'),
+    (r'\blead\s+(ball|balls|bullet|bullets|shot|musket|slug|pipe|pipes|metal|weight|weights|ingot|poisoning)\b', r'led \1'),
+    (r'\b(molten|heavy|solid|pure|melted)\s+lead\b', r'\1 led'),
 ]
 
 ROMAN_ORDINALS = {
