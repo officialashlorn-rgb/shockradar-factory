@@ -403,7 +403,7 @@ sys_master = (
     '1. AGGRESSIVE HOOK WITHOUT SPOILING THE PAYOFF: Draft 3 scroll-stopping hook_candidates (<=15 words each). Pick the sharpest as selected_hook. NEVER start with an obscure proper noun or textbook date ("In 552 AD..."). Do NOT spoil the whole answer in the first 10 seconds — open a burning question!\n'
     '2. CONTENT-DRIVEN NATURAL RUNTIME (ZERO PADDING!): Let the genuine depth of the story dictate its exact length — typically 4.5 to 7 tight, electric minutes (~720 to 1,050 words total across 4 crisp Acts). NEVER stretch or pad to hit 8-10 minutes! Only go longer if there are genuinely distinct, non-repetitive twists.\n'
     '3. SHOW, DO NOT LECTURE: Use concrete sensory details, human stakes, and natural spoken cause-and-effect flow (NEVER literally use stiff textbook connectors like "Therefore", "Thus", or "Furthermore"). Write crisp visual sentences (~11-18 words each) mixed with short 5-to-8-word punchlines!\n'
-    '4. ZERO REPETITION & ZERO ACADEMIC BOILERPLATE: NEVER repeat any fact or threat twice! STRICTLY FORBIDDEN to overuse robotic templates like "Scholars debate...", "Surviving historical accounts report...", "Historical records show...", or "One hypothesis suggests..." (express uncertainty naturally like a real filmmaker, NEVER mechanically!).\n'
+    '4. ZERO REPETITION & ZERO AI CLICHES: NEVER repeat any fact twice! STRICTLY FORBIDDEN to use robotic AI phrases like "Here is the hidden turning point", "Here is the twist", "What happened next changed history forever", "Scholars debate...", "Historical records show...", "Therefore", "Delve", or "Tapestry" (write like a real human HBO/Netflix documentary narrator!).\n'
     '5. FACTUAL RIGOR: Never invent fake percentages or fake statistics. Separate proven evidence from legend naturally.\n'
     '6. PACKAGING: title MUST be 32-52 chars (clean documentary authority, mobile-safe, ZERO "Part 1/2/3", STRICTLY ZERO emojis in Long-Form titles!). description_intro: 3 compelling sentences with 1-2 contextual emojis. pinned_comment: 1 sharp debate question with 1 emoji.\n'
     + THUMBNAIL_RULES
@@ -475,15 +475,15 @@ sys_seg = (
     '3. HIGH-RETENTION FAST-CUT DOCUMENTARY PACING (~5.5-7s PER SHOT): Split EVERY SINGLE SENTENCE into its own dedicated shot (~12 to 19 words per shot = ~5.5 to 7 seconds!). NEVER lump 2 long sentences into one slow 15-second shot! Target ~38-46 shots for a 4.5-min doc and ~55-68 shots for a 6-7 min doc.\n'
     '4. ZERO ON-SCREEN TITLES OR CARDS: ALWAYS set visual_component="cinematic", chapter_label="", chapter_title="", on_screen_headline="", and stat_value="" on EVERY SINGLE SHOT! Never generate chapter title cards, stat boxes, or top-left labels (YouTube timeline chapters are handled automatically via timestamps).\n'
     '5. 100% UNIQUE PER-SHOT VISUALS (ZERO RECYCLING): ALWAYS leave reuse_asset_key="" empty! Every shot MUST have its own fresh, literal visual_spec matching the EXACT action, people, location, and scale spoken in THAT sentence (vary angles: wide establishing, medium action, tactile close-up, atmospheric silhouette).\n'
-    '6. PERIOD, ANATOMY & ETHNIC/CULTURAL ACCURACY: Explicitly specify exact historical era, authentic clothing, real local species (never bizarre hybrid animals!), authentic regional/ethnic appearance when depicting real peoples (e.g. Inuit hunters, Victorian sailors), and exact object scale.\n'
+    '6. STRICT ERA-PREFIX & LITERAL PROP LOCK ON EVERY SHOT: Begin EVERY visual_spec with the exact historical century/year (e.g., "1346 medieval...") and depict the EXACT concrete weapon/object named in THAT shot narration (e.g., if narration says crossbows, describe medieval wooden crossbows, NOT spears!). NEVER use modern-bias words like "street", "shop", "city lights", "helmet", or "uniform" in historical scenes — use period-exact terms like "torch-lit muddy medieval alley", "conical iron medieval helm", or "wool tunic".\n'
     + MEDIA_ROUTING_RULES
 )
 
 all_scenes = []
 known_asset_keys = []
 max_flux_avail = int(payload.get('max_flux_calls') or 60)
-# Target ~10 shots/min (~15w/shot), smoothly bounded by pool capacity so EVERY shot gets a unique visual!
-pool_shot_cap = min(70, max(32, int((max_flux_avail - 2) * 1.12)))
+# Reserve ~28% of FLUX pool strictly for Vision QC retries so Acts 3 & 4 NEVER run out of retry budget!
+pool_shot_cap = min(54, max(28, int((max_flux_avail - 2) * 0.74)))
 act_word_counts = [max(20, len(' '.join(str(a.get('full_narration') or '').split()).split())) for a in acts_scripts]
 raw_targets = [max(7, min(18, int(round(wc / 15.0)))) for wc in act_word_counts]
 if sum(raw_targets) > pool_shot_cap and sum(raw_targets) > 0:

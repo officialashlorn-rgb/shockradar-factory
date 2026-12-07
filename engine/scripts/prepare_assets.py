@@ -147,6 +147,14 @@ PHONETIC_FIXES = [
     (r'\bAD\b', 'A D'),
     (r'\blead\s+(ball|balls|bullet|bullets|shot|musket|slug|pipe|pipes|metal|weight|weights|ingot|poisoning)\b', r'led \1'),
     (r'\b(molten|heavy|solid|pure|melted)\s+lead\b', r'\1 led'),
+    (r'\bJani\s+Beg\b', 'Jah-nee Beg'),
+    (r'\bKhan\b', 'Kahn'),
+    (r'\bGenoese\b', 'Jen-oh-eez'),
+    (r'\bCaffa\b', 'Kaf-fah'),
+    (r'\bTrebuchet\b', 'Treb-yoo-shay'),
+    (r'\bScutum\b', 'Skoo-tum'),
+    (r'\bKopis\b', 'Koh-pis'),
+    (r'\bIsandlwana\b', 'Ee-sahn-dlwah-nah'),
 ]
 
 ROMAN_ORDINALS = {
@@ -937,25 +945,28 @@ def fetch_stock_photo(idx, query, sc):
 cf_neurons_exhausted = False
 cf_quota_error_msg = ''
 flux_calls_used = 0
-MAX_FLUX_CALLS = int(payload.get('max_flux_calls') or (64 if is_long else 11))   # Pool-scaled cap (full 4-step FLUX quality!)
+MAX_FLUX_CALLS = int(payload.get('max_flux_calls') or (72 if is_long else 14))   # Pool-scaled cap (full 4-step FLUX quality!)
 THUMB_FLUX_RESERVE = 2 if (is_long and MAX_FLUX_CALLS >= 12) else (1 if MAX_FLUX_CALLS >= 6 else 0)
 SCENE_FLUX_BUDGET = max(1, MAX_FLUX_CALLS - THUMB_FLUX_RESERVE)
-MAX_FLUX_RETRIES = max(3, min(8, int(SCENE_FLUX_BUDGET * 0.14)))  # Free Gemini Vision QC catches bad frames across the WHOLE video!
+MAX_FLUX_RETRIES = max(8, min(28, int(SCENE_FLUX_BUDGET * 0.34)))  # Dedicated retry reserve across ALL Acts (1..4)!
+qc_hard_rejected = 0
 
 def gen_ai_image(idx, sc, run_qc=True):
-    global gate2_retries, cf_neurons_exhausted, cf_quota_error_msg, flux_calls_used
+    global gate2_retries, cf_neurons_exhausted, cf_quota_error_msg, flux_calls_used, qc_hard_rejected
     if cf_neurons_exhausted or flux_calls_used >= SCENE_FLUX_BUDGET:
         if flux_calls_used >= SCENE_FLUX_BUDGET:
-            print(f'Scene {idx+1}: Scene Flux budget reached ({flux_calls_used}/{SCENE_FLUX_BUDGET}, 1 reserved for thumbnail); switching to zero-neuron media.', flush=True)
+            print(f'Scene {idx+1}: Scene Flux budget reached ({flux_calls_used}/{SCENE_FLUX_BUDGET}); switching to zero-neuron media.', flush=True)
         return None
-    prompt = str(sc.get('visual_spec') or sc.get('narration') or '').strip()
+    period_lbl = str(sc.get('historical_period') or era_bible.get('period_label') or '').strip()
+    raw_prompt = str(sc.get('visual_spec') or sc.get('narration') or '').strip()
+    prompt = f'{period_lbl}: {raw_prompt}' if (period_lbl and period_lbl.lower()[:12] not in raw_prompt.lower()) else raw_prompt
     out_rel = f'scenes/scene_{idx}.jpg'
     out_abs = os.path.join('engine/public', out_rel)
     best_score = -1.0
     best_bytes = None
     best_src = 'CF-FLUX'
-    can_retry = (idx == 0 or gate2_retries < MAX_FLUX_RETRIES) and (flux_calls_used + 1 < SCENE_FLUX_BUDGET)
-    max_tries = 2 if (run_qc and can_retry) else 1
+    # Always allow up to 3 attempts when spare budget exists or critical anachronism occurs (Vision QC runs on 100% of frames!)
+    max_tries = 3 if (run_qc and bool(qc_scene_url)) else 1
 
     for attempt in range(max_tries):
         if flux_calls_used >= SCENE_FLUX_BUDGET or cf_neurons_exhausted:
@@ -966,6 +977,7 @@ def gen_ai_image(idx, sc, run_qc=True):
                 headers={'x-cb-token': cb_token},
                 json={
                     'prompt': prompt,
+                    'period': period_lbl,
                     'style_suffix': era_style_suffix,
                     'job_id': job_id,
                     'aspect': ASPECT_STR,
@@ -976,7 +988,7 @@ def gen_ai_image(idx, sc, run_qc=True):
             if r.status_code == 429 or ('4006' in r.text) or ('CF_NEURONS_EXHAUSTED' in r.text) or ('CF_POOL_EXHAUSTED' in r.text) or ('CF_NO_ACCOUNTS' in r.text):
                 cf_neurons_exhausted = True
                 cf_quota_error_msg = r.text[:260]
-                print(f'CRITICAL: Cloudflare AI 10,000 daily neurons exhausted on scene {idx+1}! Activating circuit breaker.', flush=True)
+                print(f'CRITICAL: Cloudflare AI pool depleted on scene {idx+1}! Activating circuit breaker.', flush=True)
                 return None
             if not (r.ok and r.headers.get('content-type', '').startswith('image/') and len(r.content) > 8000):
                 print(f'Scene {idx+1} Flux non-image response HTTP {r.status_code}: {r.text[:140]}', flush=True)
@@ -986,7 +998,7 @@ def gen_ai_image(idx, sc, run_qc=True):
                 flux_calls_used += 1
             im = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert('RGB'), (W, H), method=Image.Resampling.LANCZOS)
             if not image_has_detail(im) and attempt < max_tries - 1:
-                prompt = f'Authentic cinematic documentary photograph depicting: {sc.get("narration", "")}, dramatic naturalistic lighting, rich physical detail'
+                prompt = f'{period_lbl}: Dramatic historical epic film still depicting {sc.get("narration", "")}, authentic period architecture and costumes, rich physical detail'
                 gate2_retries += 1
                 continue
             buf = io.BytesIO()
@@ -994,13 +1006,13 @@ def gen_ai_image(idx, sc, run_qc=True):
             full_bytes = buf.getvalue()
             source_stats[best_src] = source_stats.get(best_src, 0) + 1
 
-            score = 8.2
+            score = 8.0
             passed = True
             fixed = ''
-            # Run FREE Gemini-only Vision QC (0 CF neurons) whenever retry budget remains so late-video defects are caught!
-            do_qc_here = run_qc and bool(qc_scene_url) and (attempt < max_tries - 1 or idx == 0)
-            if do_qc_here:
-                time.sleep(0.55)
+            flaws = []
+            # 100% FULL-VIDEO VISION QC: Inspect EVERY scene AND every retry (0 CF neurons via Gemini Vision!)
+            if run_qc and bool(qc_scene_url):
+                time.sleep(0.45)
                 thumb = im.copy()
                 thumb.thumbnail((512, 512))
                 tb = io.BytesIO()
@@ -1014,26 +1026,44 @@ def gen_ai_image(idx, sc, run_qc=True):
                         'mime': 'image/jpeg',
                         'narration': sc.get('narration', ''),
                         'visual_spec': prompt,
-                        'historical_period': str(sc.get('historical_period') or era_bible.get('period_label') or ''),
+                        'historical_period': period_lbl,
                         'visual_context': str(sc.get('visual_context') or era_bible.get('visual_context') or ''),
                         'forbidden_anachronisms': str(sc.get('forbidden_elements') or era_forbidden),
                     },
-                    timeout=35,
+                    timeout=40,
                 ).json()
-                score = float(qc.get('score', 8.0))
-                passed = bool(qc.get('pass', True)) and score >= 7.5
+                score = float(qc.get('score', 6.5))
+                passed = bool(qc.get('pass', False)) and score >= 7.6
                 fixed = str(qc.get('fixed_prompt') or '').strip()
+                flaws = qc.get('flaws') or []
+                print(f'  Vision QC Scene {idx+1} try {attempt+1}: pass={passed} score={score} flaws={flaws[:2]}', flush=True)
 
             if score > best_score:
                 best_score = score
                 best_bytes = full_bytes
             if passed:
                 break
+
+            # Smart budget-aware retry: ALWAYS retry critical anachronisms (score <= 5.5) if any FLUX slot remains!
+            remaining_scenes = max(0, len(scenes) - idx - 1)
+            spare_flux = (SCENE_FLUX_BUDGET - flux_calls_used) - remaining_scenes
+            is_critical_defect = (score <= 5.5)
+            can_do_next = (attempt < max_tries - 1) and (flux_calls_used < SCENE_FLUX_BUDGET) and ((is_critical_defect and gate2_retries < MAX_FLUX_RETRIES + 6) or (spare_flux >= 1 and gate2_retries < MAX_FLUX_RETRIES))
+            if not can_do_next:
+                break
             if fixed:
-                prompt = fixed
+                prompt = f'{period_lbl}: {fixed}' if (period_lbl and period_lbl.lower()[:12] not in fixed.lower()) else fixed
+            else:
+                prompt = f'{period_lbl}: Wide atmospheric historical epic scene matching {sc.get("narration", "")[:140]}, authentic period objects only, empty natural sky'
             gate2_retries += 1
         except Exception as e:
             print(f'Scene {idx+1} AI img warn:', e, flush=True)
+
+    # HARD ANACHRONISM SHIELD: Never ship a catastrophically broken frame (score <= 5.5: airplane, WW2 helmet, modern shopfront, gibberish text)!
+    if best_bytes and best_score <= 5.5:
+        qc_hard_rejected += 1
+        print(f'  HARD REJECT Scene {idx+1}: best Vision QC score={best_score} <= 5.5 (anachronism/defect blocked! Falling back to verified media/same-Act donor).', flush=True)
+        return None
 
     if best_bytes:
         open(out_abs, 'wb').write(best_bytes)
@@ -1079,6 +1109,7 @@ if gen_scene_url and not cf_neurons_exhausted and THUMB_FLUX_RESERVE > 0:
                     headers={'x-cb-token': cb_token},
                     json={
                         'prompt': th_cur_prompt,
+                        'period': str(era_bible.get('period_label') or ''),
                         'style_suffix': era_style_suffix,
                         'job_id': job_id,
                         'aspect': ASPECT_STR,
