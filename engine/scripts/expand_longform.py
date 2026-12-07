@@ -164,7 +164,7 @@ if not is_long:
             f"Topic/Title Direction: {idea.get('title') or custom_topic}\n"
             f"Initial Hook Direction: {idea.get('hook') or ''}\n"
             f"Premise: {idea.get('premise') or custom_topic}\n"
-            (f"VERIFIED HISTORICAL EVENT ({idea.get('exact_year', '')}): {idea.get('verified_event', '')}\nVERIFIED WIKIPEDIA SOURCE FACTS (STRICTLY GROUND ALL DATES, NAMES & EVENTS HERE — ZERO HALLUCINATION!): {idea.get('verified_facts', '')}\n" if idea.get('verified_facts') else ''),
+            + (f"VERIFIED HISTORICAL EVENT ({idea.get('exact_year', '')}): {idea.get('verified_event', '')}\nVERIFIED WIKIPEDIA SOURCE FACTS (STRICTLY GROUND ALL DATES, NAMES & EVENTS HERE — ZERO HALLUCINATION!): {idea.get('verified_facts', '')}\n" if idea.get('verified_facts') else '') +
             f"{learning_mem}\n\n"
             f"Write the complete 78-96 word master_narration (with 3 aggressive hook_candidates -> pick sharpest selected_hook + exact 00:00 hook_visual_00s), "
             f"period/setting rules (historical_period, visual_context, forbidden_elements), crisp 2-4 word scene1_context_tag (e.g. 'Amazon Basin' or 'Persia · 1090 AD'), "
@@ -423,7 +423,7 @@ else:
         f"Title Direction: {idea.get('title') or custom_topic}\n"
         f"Initial Hook Direction: {idea.get('hook') or ''}\n"
         f"Premise: {idea.get('premise') or custom_topic}\n"
-        (f"VERIFIED HISTORICAL EVENT ({idea.get('exact_year', '')}): {idea.get('verified_event', '')}\nVERIFIED WIKIPEDIA SOURCE FACTS (STRICTLY GROUND ALL DATES, NAMES & EVENTS HERE — ZERO FABRICATION!): {idea.get('verified_facts', '')}\n" if idea.get('verified_facts') else ''),
+        + (f"VERIFIED HISTORICAL EVENT ({idea.get('exact_year', '')}): {idea.get('verified_event', '')}\nVERIFIED WIKIPEDIA SOURCE FACTS (STRICTLY GROUND ALL DATES, NAMES & EVENTS HERE — ZERO FABRICATION!): {idea.get('verified_facts', '')}\n" if idea.get('verified_facts') else '') +
         f"Thumbnail Direction: {idea.get('thumbnail_concept') or ''}\n"
         f"{series_block}{learning_mem}\n\n"
         f"WRITE THE COMPLETE, COHESIVE MASTER SCRIPT ACROSS 4 TIGHT ACTS (total ~740 to 1,040 words = ~5 to 7 minutes, ZERO repeated facts!):\n"

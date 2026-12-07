@@ -1,4 +1,4 @@
-name: Beyond Known YouTube Studio Factory v1.9.1
+name: Beyond Known YouTube Studio Factory v1.9.2
 on:
   workflow_dispatch:
     inputs:
